@@ -1,0 +1,5 @@
+{
+  "name": "Mita's Bedroom — Three.js",
+  "description": "Interactive 3D bedroom showcase in React and Three.js featuring baked global illumination, anime ink outlines, a rigged 4-page hardcover book, live desktop monitor OS, interactive smartphone contacts rig, real-time planar mirrors, and first-person explore mode.",
+  "requestFramePermissions": []
+}
