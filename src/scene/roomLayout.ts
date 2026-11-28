@@ -1,19 +1,15 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-export interface LayoutObstacleBox {
-  minX: number;
-  maxX: number;
-  minZ: number;
-  maxZ: number;
-}
+export type LayoutObstacle =
+  | { kind?: 'box'; minX: number; maxX: number; minZ: number; maxZ: number }
+  | { kind: 'circle'; cx: number; cz: number; r: number };
 
 export interface RoomLayoutResult {
   monitorTransform: THREE.Matrix4;
-  tallMirrorTransform: THREE.Matrix4;
   vanityMirrorTransform: THREE.Matrix4;
-  /** Obstacle boxes in roomRoot-local XZ coordinates (add roomRoot.position.x/z for world space). */
-  localObstacles: LayoutObstacleBox[];
+  /** Exact furniture obstacle footprints in roomRoot-local XZ coordinates (add roomRoot.position.x/z for world space). */
+  localObstacles: LayoutObstacle[];
   /** Explore spawn point in roomRoot-local XZ coordinates. */
   localSpawnX: number;
   localSpawnZ: number;
@@ -122,86 +118,84 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
     'mesh_201',
     'mesh_174',
     'mesh_239',
+    // Headphones on the PC desk and makeup set on the vanity desk
+    'mesh_231',
+    'mesh_253',
+    // All items inside the window balcony / windowsill recess (fan, flower pot, flowers, mini stool/book/juice-box cluster)
+    'mesh_237',
+    'mesh_245',
+    'mesh_164',
+    'mesh_219',
     // Second unused wall socket & plug (we add dedicated outlets & continuous cables for all electronics below)
     'mesh_255',
     'mesh_358',
+    // Tall leaning bedroom floor mirror (big mirror)
+    'mesh_185',
+    // Both hanging ceiling pendant lamps
+    'mesh_312',
+    'mesh_206',
   ];
   for (let i = 0; i < hiddenMeshNames.length; i++) {
     const obj = roomRoot.getObjectByName(hiddenMeshNames[i]);
     if (obj) obj.visible = false;
   }
 
-  // Smoothly route the pink PC desk lamp's 3D cable rings (mesh_190) in roomRoot-local space
-  // directly into the bottom of the black wall plug (mesh_340 at [-2.320, 0.335, 0.818] inside outlet mesh_254),
-  // preserving each ring's circular cross-section so the cable is never cut off or pinched.
+  // Strip the original distorted cord component from the PC desk lamp (mesh_190) so we can
+  // replace it below with a clean, properly routed continuous cable with zero desk/wall clipping.
   const vTmp = new THREE.Vector3();
   const pcLampMesh = roomRoot.getObjectByName('mesh_190') as THREE.Mesh | undefined;
-  if (pcLampMesh?.geometry?.attributes?.position) {
+  if (pcLampMesh?.geometry?.attributes?.position && pcLampMesh.geometry.index) {
     pcLampMesh.updateMatrix();
     const pos = pcLampMesh.geometry.attributes.position as THREE.BufferAttribute;
-    const invMat = pcLampMesh.matrix.clone().invert();
+    const idxAttr = pcLampMesh.geometry.index;
+    const vertCount = pos.count;
 
-    interface CordVert {
-      idx: number;
-      x: number;
-      y: number;
-      z: number;
-    }
-    const rings: Array<{ verts: CordVert[]; cx: number; cy: number; cz: number }> = [];
-    for (let i = 0; i < pos.count; i++) {
+    // Seed BFS at the original cord endpoint (minimum roomRoot-local X in mesh_190)
+    let seedVert = 0;
+    let minRawX = Infinity;
+    for (let i = 0; i < vertCount; i++) {
       vTmp.fromBufferAttribute(pos, i).applyMatrix4(pcLampMesh.matrix);
-      if (vTmp.z < 0.89 && vTmp.y < 0.77) {
-        const pt: CordVert = { idx: i, x: vTmp.x, y: vTmp.y, z: vTmp.z };
-        let matched = false;
-        for (let r = 0; r < rings.length; r++) {
-          const cl = rings[r];
-          if (Math.hypot(pt.x - cl.cx, pt.y - cl.cy, pt.z - cl.cz) < 0.025) {
-            cl.verts.push(pt);
-            const n = cl.verts.length;
-            cl.cx = cl.verts.reduce((s, a) => s + a.x, 0) / n;
-            cl.cy = cl.verts.reduce((s, a) => s + a.y, 0) / n;
-            cl.cz = cl.verts.reduce((s, a) => s + a.z, 0) / n;
-            matched = true;
-            break;
-          }
-        }
-        if (!matched) {
-          rings.push({ verts: [pt], cx: pt.x, cy: pt.y, cz: pt.z });
+      if (vTmp.x < minRawX) {
+        minRawX = vTmp.x;
+        seedVert = i;
+      }
+    }
+
+    const adj: number[][] = Array.from({ length: vertCount }, () => []);
+    for (let i = 0; i < idxAttr.count; i += 3) {
+      const a = idxAttr.getX(i);
+      const b = idxAttr.getX(i + 1);
+      const c = idxAttr.getX(i + 2);
+      adj[a].push(b, c);
+      adj[b].push(a, c);
+      adj[c].push(a, b);
+    }
+
+    const cordVerts = new Uint8Array(vertCount);
+    const queue: number[] = [seedVert];
+    cordVerts[seedVert] = 1;
+    for (let head = 0; head < queue.length; head++) {
+      const cur = queue[head];
+      const nbs = adj[cur];
+      for (let j = 0; j < nbs.length; j++) {
+        const nb = nbs[j];
+        if (!cordVerts[nb]) {
+          cordVerts[nb] = 1;
+          queue.push(nb);
         }
       }
     }
 
-    // Smooth target centerline curve from desk edge (Ring 0) down and into the black plug in outlet mesh_254
-    const targetCenters: Array<[number, number, number]> = [
-      [-2.164, 0.697, 0.884], // Ring 0 (at lamp base)
-      [-2.175, 0.695, 0.859], // Ring 1
-      [-2.183, 0.679, 0.842], // Ring 2
-      [-2.188, 0.642, 0.834], // Ring 3
-      [-2.196, 0.563, 0.828], // Ring 4
-      [-2.212, 0.455, 0.822], // Ring 5
-      [-2.235, 0.355, 0.819], // Ring 6
-      [-2.262, 0.285, 0.818], // Ring 7
-      [-2.288, 0.262, 0.818], // Ring 8 (bottom of gentle loop)
-      [-2.308, 0.282, 0.818], // Ring 9
-      [-2.318, 0.312, 0.818], // Ring 10
-      [-2.321, 0.334, 0.818], // Ring 11 (enters bottom of plug in mesh_254)
-      [-2.323, 0.352, 0.818], // Ring 12 (inside plug body)
-    ];
-
-    for (let r = 0; r < rings.length; r++) {
-      const cl = rings[r];
-      const tc = targetCenters[Math.min(r, targetCenters.length - 1)];
-      const scaleR = r >= targetCenters.length ? 0.25 : 1.0;
-      for (let k = 0; k < cl.verts.length; k++) {
-        const pt = cl.verts[k];
-        const nx = tc[0] + (pt.x - cl.cx) * scaleR;
-        const ny = tc[1] + (pt.y - cl.cy) * scaleR;
-        const nz = tc[2] + (pt.z - cl.cz) * scaleR;
-        vTmp.set(nx, ny, nz).applyMatrix4(invMat);
-        pos.setXYZ(pt.idx, vTmp.x, vTmp.y, vTmp.z);
+    const keptIndices: number[] = [];
+    for (let i = 0; i < idxAttr.count; i += 3) {
+      const a = idxAttr.getX(i);
+      const b = idxAttr.getX(i + 1);
+      const c = idxAttr.getX(i + 2);
+      if (!cordVerts[a] && !cordVerts[b] && !cordVerts[c]) {
+        keptIndices.push(a, b, c);
       }
     }
-    pos.needsUpdate = true;
+    pcLampMesh.geometry.setIndex(keptIndices);
     pcLampMesh.geometry.computeBoundingSphere();
   }
 
@@ -249,11 +243,20 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
   // 3. DESK / CABINET WITH A FLOWER POT ALIGNED DEAD-CENTER TO THE WINDOW (Z = 0.0 on the -X window wall)
   moveCluster(
     roomRoot,
-    ['mesh_203', 'mesh_241', 'mesh_269'], // white 2-door cabinet + potted plant
+    ['mesh_203'], // white 2-door cabinet centered under window
     1.8955,
     -2.32,
     -2.28,
     0.0,
+    Math.PI / 2,
+  );
+  moveCluster(
+    roomRoot,
+    ['mesh_241', 'mesh_269'], // potted plant shifted to the right side of the cabinet top so the window statue is unobstructed
+    1.8955,
+    -2.32,
+    -2.28,
+    -0.27,
     Math.PI / 2,
   );
 
@@ -268,7 +271,12 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
     -Math.PI / 2,
   );
 
-  // 5. DESK WITH PC + SWIVEL CHAIR + WALL OUTLET & CONTINUOUS CABLE (Right wall -Z)
+  // 5. DESK WITH PC + SWIVEL CHAIR + WALL OUTLET & CONTINUOUS CABLES (Right wall -Z)
+  // Keep original wall outlet flush on the -Z wall (Z = -2.39) while setting the desk 4.2cm forward
+  // (targetZ = -2.348) so cables drop cleanly behind the tabletop (Z = -2.346) in front of the wall rail (Z = -2.392).
+  moveCluster(roomRoot, ['mesh_254'], -2.35, 1.61, -0.95, -2.39, -Math.PI / 2);
+
+  const pcDeskZOffset = 0.042;
   const monitorTransform = moveCluster(
     roomRoot,
     [
@@ -277,18 +285,53 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
       'mesh_229', // keyboard
       'mesh_232', // mouse
       'mesh_231', // headphones
-      'mesh_190', // articulated desk lamp + continuous power cord
-      'mesh_340', // PC tower, router & power plug
-      'mesh_254', // wall outlet (for desk lamp & PC plug)
+      'mesh_190', // articulated desk lamp
+      'mesh_340', // PC tower, router & wall plug
       'mesh_208', // pink desk floor mat
       'mesh_180', // pink swivel PC chair
     ],
     -2.35,
     1.61,
     -0.95,
-    -2.39,
+    -2.39 + pcDeskZOffset,
     -Math.PI / 2,
   );
+  // Strip the white desktop UPS / power box sub-component on top of the PC desk (Y >= 0.65, X < -0.5)
+  // from mesh_340 while keeping the floor PC tower (Y < 0.65) and the authentic right-side wall plug (X > -0.5)
+  // seated flush inside the single PC-side wall outlet mesh_254.
+  const pcTowerMesh = roomRoot.getObjectByName('mesh_340') as THREE.Mesh | undefined;
+  if (pcTowerMesh?.geometry?.attributes?.position) {
+    pcTowerMesh.updateMatrix();
+    const pos340 = pcTowerMesh.geometry.attributes.position as THREE.BufferAttribute;
+    const inv340 = pcTowerMesh.matrix.clone().invert();
+    const removedVerts = new Uint8Array(pos340.count);
+    for (let i = 0; i < pos340.count; i++) {
+      vTmp.fromBufferAttribute(pos340, i).applyMatrix4(pcTowerMesh.matrix);
+      if (vTmp.x > -0.5) {
+        vTmp.z -= pcDeskZOffset;
+        vTmp.applyMatrix4(inv340);
+        pos340.setXYZ(i, vTmp.x, vTmp.y, vTmp.z);
+      } else if (vTmp.y >= 0.65) {
+        removedVerts[i] = 1;
+      }
+    }
+    pos340.needsUpdate = true;
+
+    const idx340 = pcTowerMesh.geometry.index;
+    if (idx340) {
+      const keptIdx: number[] = [];
+      for (let i = 0; i < idx340.count; i += 3) {
+        const a = idx340.getX(i);
+        const b = idx340.getX(i + 1);
+        const c = idx340.getX(i + 2);
+        if (!removedVerts[a] && !removedVerts[b] && !removedVerts[c]) {
+          keptIdx.push(a, b, c);
+        }
+      }
+      pcTowerMesh.geometry.setIndex(keptIdx);
+    }
+    pcTowerMesh.geometry.computeBoundingSphere();
+  }
   // Nudge the thin desk floor mat 3mm above the floorboards so it never z-fights at grazing angles
   const deskMatObj = roomRoot.getObjectByName('mesh_208');
   if (deskMatObj) deskMatObj.position.y += 0.003;
@@ -345,16 +388,7 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
     0,
   );
 
-  // 9. TALL LEANING FLOOR MIRROR (Top-Right corner -X/-Z, angled toward open floor & bed)
-  const tallMirrorTransform = moveCluster(
-    roomRoot,
-    ['mesh_185'],
-    -2.1934,
-    -1.4286,
-    -2.12,
-    -1.92,
-    -0.38,
-  );
+  // 9. (Tall leaning floor mirror mesh_185 removed per user request)
 
   // 10. Seamlessly patch the North (-Z) wall cutout originally hidden behind the old wardrobe
   const addedWallMeshes: THREE.Mesh[] = [];
@@ -365,10 +399,11 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
       : wallObj.material
     : null;
   if (wallMat) {
+    // Upper purple wallpaper patch strictly above the chair rail (Y = 0.6283 .. 1.690)
     const patchGeo = new THREE.BufferGeometry();
     const positions = new Float32Array([
-      -2.012, 0.036, -2.405,
-      -1.233, 0.036, -2.406,
+      -2.012, 0.6283, -2.404,
+      -1.233, 0.6283, -2.404,
       -1.233, 1.690, -2.402,
       -2.012, 1.690, -2.402,
     ]);
@@ -379,8 +414,8 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
       0, 0, 1,
     ]);
     const uvs = new Float32Array([
-      -1.0444, 0.0014,
-      -0.6582, 0.0014,
+      -1.0444, 0.2722,
+      -0.6582, 0.2722,
       -0.6582, 0.7573,
       -1.0444, 0.7573,
     ]);
@@ -396,6 +431,48 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
     patchMesh.receiveShadow = true;
     roomRoot.add(patchMesh);
     addedWallMeshes.push(patchMesh);
+  }
+
+  // Lower beige vertical ribbed wainscoting panel matching mesh_202 seamlessly across the old closet cutout
+  const wainscotObj = roomRoot.getObjectByName('mesh_202') as THREE.Mesh | undefined;
+  const wainscotMat = wainscotObj
+    ? Array.isArray(wainscotObj.material)
+      ? wainscotObj.material[0]
+      : wainscotObj.material
+    : null;
+  if (wainscotMat) {
+    const wainscotGeo = new THREE.BufferGeometry();
+    const wPos = new Float32Array([
+      -2.0091, 0.102, -2.3977,
+      -1.2338, 0.102, -2.4052,
+      -1.2338, 0.6283, -2.4041,
+      -2.0091, 0.6283, -2.3965,
+    ]);
+    const wNorm = new Float32Array([
+      0, 0, 1,
+      0, 0, 1,
+      0, 0, 1,
+      0, 0, 1,
+    ]);
+    // Exact mesh_202 UV orientation (u runs vertically top-to-bottom, v repeats planks horizontally matching both edges)
+    const wUv = new Float32Array([
+      1.0488, -9.0313,
+      1.0469, -7.375,
+      -0.0479, -7.375,
+      -0.0457, -9.0313,
+    ]);
+    wainscotGeo.setAttribute('position', new THREE.BufferAttribute(wPos, 3));
+    wainscotGeo.setAttribute('normal', new THREE.BufferAttribute(wNorm, 3));
+    wainscotGeo.setAttribute('uv', new THREE.BufferAttribute(wUv, 2));
+    wainscotGeo.setIndex([0, 1, 2, 0, 2, 3]);
+    wainscotGeo.computeBoundingSphere();
+
+    const wainscotMesh = new THREE.Mesh(wainscotGeo, wainscotMat);
+    wainscotMesh.name = 'north_wall_wainscot_patch';
+    wainscotMesh.castShadow = false;
+    wainscotMesh.receiveShadow = true;
+    roomRoot.add(wainscotMesh);
+    addedWallMeshes.push(wainscotMesh);
   }
 
   const trimObj = roomRoot.getObjectByName('mesh_320') as THREE.Mesh | undefined;
@@ -439,7 +516,7 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
     addedWallMeshes.push(baseMesh);
   }
 
-  // 11. ADD NEW WALL OUTLETS & CONTINUOUS 3D CABLES FOR SYSTEM UNIT, MONITOR, KEYBOARD, MOUSE, HEADPHONES, ROUTER & VANITY LAMP
+  // 11. SINGLE PC-SIDE WALL OUTLET (mesh_254) + 3-SOCKET FLOOR POWER STRIP ON RIGHT SIDE OF PC DESK + COLLISION-FREE CABLES
   const baseOutlet = roomRoot.getObjectByName('mesh_254') as THREE.Mesh | undefined;
   const pcTowerObj = roomRoot.getObjectByName('mesh_340') as THREE.Mesh | undefined;
   const cableMat =
@@ -449,30 +526,113 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
         : pcTowerObj.material
       : null) || new THREE.MeshStandardMaterial({ color: 0x261d2e, roughness: 0.7 });
 
-  // Clone authentic wall outlet mesh_254 (currently centered at x = -0.157, y = 0.375, z = -2.383) to add new wall sockets
-  const newOutletXs = [
-    -1.36, // Outlet A: behind System Unit (PC Tower) & Router
-    -1.16, // Outlet B: behind Monitor
-    1.656, // Outlet C: behind Vanity Desk Lamp
-  ];
   const cableAndPlugGeos: THREE.BufferGeometry[] = [];
-  if (baseOutlet) {
-    for (let i = 0; i < newOutletXs.length; i++) {
-      const targetOutletX = newOutletXs[i];
-      const outletClone = baseOutlet.clone();
-      outletClone.name = `added_wall_outlet_${i}`;
-      outletClone.visible = true;
-      outletClone.position.x += targetOutletX - -0.157;
-      outletClone.updateMatrix();
-      roomRoot.add(outletClone);
-      addedWallMeshes.push(outletClone);
 
-      // Add a moulded 3D power plug inserted into each new wall outlet
-      const plugGeo = new THREE.BoxGeometry(0.034, 0.044, 0.032);
-      plugGeo.translate(targetOutletX, 0.366, -2.368);
-      cableAndPlugGeos.push(plugGeo);
-    }
+  // Dedicated wall outlet for the far-right vanity desk lamp only (PC desk uses the single original wall outlet mesh_254)
+  if (baseOutlet) {
+    const vanityOutletX = 1.68;
+    const outletClone = baseOutlet.clone();
+    outletClone.name = 'added_wall_outlet_vanity';
+    outletClone.visible = true;
+    outletClone.position.x += vanityOutletX - -0.157;
+    outletClone.updateMatrix();
+    roomRoot.add(outletClone);
+    addedWallMeshes.push(outletClone);
+
+    const vanityPlugGeo = new THREE.BoxGeometry(0.034, 0.044, 0.032);
+    vanityPlugGeo.translate(vanityOutletX, 0.366, -2.36);
+    cableAndPlugGeos.push(vanityPlugGeo);
+
+    const vanityPlugCollarGeo = new THREE.CylinderGeometry(0.0085, 0.006, 0.011, 10);
+    vanityPlugCollarGeo.translate(vanityOutletX, 0.34, -2.36);
+    cableAndPlugGeos.push(vanityPlugCollarGeo);
   }
+
+  // 3-Socket Floor Extension Power Strip sitting flat on the floor (Y = 0.037) on the RIGHT side of the PC desk
+  // (X = -0.16..+0.12, Z = -2.24, directly beneath the single right-side wall outlet mesh_254 at X = -0.157)
+  const stripCenterX = -0.02;
+  const stripZ = -2.24;
+  const floorTopY = 0.037;
+  const stripH = 0.03;
+  const stripTopY = floorTopY + stripH;
+  const socketXs = [-0.055, 0.015, 0.085];
+
+  const stripBodyMat = new THREE.MeshLambertMaterial({ color: 0xede6df });
+  const stripTrimMat = new THREE.MeshLambertMaterial({ color: 0x382d42 });
+  const stripSwitchMat = new THREE.MeshLambertMaterial({ color: 0xd94858 });
+
+  const stripBodyGeos: THREE.BufferGeometry[] = [];
+  const stripDarkGeos: THREE.BufferGeometry[] = [];
+
+  // Main rounded-profile power strip housing + stepped top deck
+  const mainBarGeo = new THREE.BoxGeometry(0.28, stripH, 0.072);
+  mainBarGeo.translate(stripCenterX, floorTopY + stripH * 0.5, stripZ);
+  stripBodyGeos.push(mainBarGeo);
+
+  const topDeckGeo = new THREE.BoxGeometry(0.264, 0.004, 0.058);
+  topDeckGeo.translate(stripCenterX, stripTopY + 0.002, stripZ);
+  stripBodyGeos.push(topDeckGeo);
+
+  // Strain-relief grommet on the left end where the main power cord exits toward wall outlet mesh_254
+  const grommetGeo = new THREE.BoxGeometry(0.014, 0.014, 0.016);
+  grommetGeo.translate(stripCenterX - 0.146, floorTopY + 0.015, stripZ);
+  stripDarkGeos.push(grommetGeo);
+
+  // Dark bezel frame around the left-end illuminated red power rocker switch
+  const switchBezelGeo = new THREE.BoxGeometry(0.032, 0.006, 0.022);
+  switchBezelGeo.translate(stripCenterX - 0.104, stripTopY + 0.004, stripZ);
+  stripDarkGeos.push(switchBezelGeo);
+
+  const switchRockerGeo = new THREE.BoxGeometry(0.022, 0.008, 0.014);
+  switchRockerGeo.rotateZ(0.14);
+  switchRockerGeo.translate(stripCenterX - 0.104, stripTopY + 0.007, stripZ);
+  const switchRockerMesh = new THREE.Mesh(switchRockerGeo, stripSwitchMat);
+  switchRockerMesh.name = 'floor_power_strip_switch';
+  switchRockerMesh.castShadow = true;
+  switchRockerMesh.receiveShadow = true;
+  roomRoot.add(switchRockerMesh);
+  addedWallMeshes.push(switchRockerMesh);
+
+  // 3 Distinct Power Sockets + Moulded 3D Plugs seated cleanly into each socket
+  for (let i = 0; i < socketXs.length; i++) {
+    const sx = socketXs[i];
+    // Recessed circular socket well bezel
+    const wellOuterGeo = new THREE.CylinderGeometry(0.021, 0.022, 0.005, 16);
+    wellOuterGeo.translate(sx, stripTopY + 0.0055, stripZ);
+    stripDarkGeos.push(wellOuterGeo);
+
+    // Light inner socket ring face
+    const wellInnerGeo = new THREE.CylinderGeometry(0.0175, 0.0175, 0.006, 16);
+    wellInnerGeo.translate(sx, stripTopY + 0.0062, stripZ);
+    stripBodyGeos.push(wellInnerGeo);
+
+    // Moulded black 3D power plug seated vertically in the socket + top strain collar
+    const plugBodyGeo = new THREE.BoxGeometry(0.028, 0.028, 0.028);
+    plugBodyGeo.translate(sx, stripTopY + 0.021, stripZ);
+    cableAndPlugGeos.push(plugBodyGeo);
+
+    const plugCollarGeo = new THREE.CylinderGeometry(0.0065, 0.009, 0.011, 10);
+    plugCollarGeo.translate(sx, stripTopY + 0.040, stripZ);
+    cableAndPlugGeos.push(plugCollarGeo);
+  }
+
+  const mergedStripBodyGeo = mergeGeometries(stripBodyGeos, false);
+  stripBodyGeos.forEach((g) => g.dispose());
+  const stripBodyMesh = new THREE.Mesh(mergedStripBodyGeo, stripBodyMat);
+  stripBodyMesh.name = 'floor_power_strip_body';
+  stripBodyMesh.castShadow = true;
+  stripBodyMesh.receiveShadow = true;
+  roomRoot.add(stripBodyMesh);
+  addedWallMeshes.push(stripBodyMesh);
+
+  const mergedStripDarkGeo = mergeGeometries(stripDarkGeos, false);
+  stripDarkGeos.forEach((g) => g.dispose());
+  const stripDarkMesh = new THREE.Mesh(mergedStripDarkGeo, stripTrimMat);
+  stripDarkMesh.name = 'floor_power_strip_sockets';
+  stripDarkMesh.castShadow = true;
+  stripDarkMesh.receiveShadow = true;
+  roomRoot.add(stripDarkMesh);
+  addedWallMeshes.push(stripDarkMesh);
 
   const addCableCurve = (
     _name: string,
@@ -485,131 +645,445 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
       'centripetal',
       0.5,
     );
-    const tubeGeo = new THREE.TubeGeometry(curve, 16, radius, 6, false);
+    const tubeGeo = new THREE.TubeGeometry(curve, 28, radius, 8, false);
     cableAndPlugGeos.push(tubeGeo);
   };
 
-  // System Unit (PC Tower) main AC power cable -> Wall Outlet A (-1.36)
+  // Floor Power Strip main AC cord -> Single authentic right-side Wall Outlet (mesh_254, plug at X = -0.157, Y = 0.34, Z = -2.35)
   addCableCurve(
-    'cable_pc_tower_power',
+    'cable_power_strip_main',
     [
-      [-1.44, 0.38, -2.29],
-      [-1.44, 0.33, -2.35],
-      [-1.41, 0.24, -2.365],
-      [-1.37, 0.28, -2.368],
-      [-1.36, 0.355, -2.368],
+      [stripCenterX - 0.148, floorTopY + 0.015, stripZ],
+      [-0.182, floorTopY + 0.014, -2.285],
+      [-0.175, floorTopY + 0.022, -2.348],
+      [-0.162, 0.155, -2.364],
+      [-0.157, 0.275, -2.360],
+      [-0.157, 0.338, -2.348],
     ],
     0.0052,
   );
 
-  // Router power cable -> Wall Outlet A (-1.36)
+  // Socket 1 (X = -0.055) <- PC Tower (System Unit, rear at Z = -2.263) AC power cable along floor behind desk
   addCableCurve(
-    'cable_router_power',
+    'cable_pc_tower_power',
     [
-      [-1.49, 0.695, -2.35],
-      [-1.47, 0.64, -2.375],
-      [-1.41, 0.49, -2.375],
-      [-1.365, 0.375, -2.368],
-    ],
-    0.0036,
-  );
-
-  // Router Ethernet LAN cable -> System Unit (PC Tower) rear I/O
-  addCableCurve(
-    'cable_router_lan',
-    [
-      [-1.46, 0.695, -2.34],
-      [-1.46, 0.63, -2.365],
-      [-1.46, 0.48, -2.355],
-      [-1.46, 0.35, -2.29],
-    ],
-    0.0036,
-  );
-
-  // Monitor AC power cable -> Wall Outlet B (-1.16)
-  addCableCurve(
-    'cable_monitor_power',
-    [
-      [-0.98, 0.82, -2.26],
-      [-1.02, 0.72, -2.34],
-      [-1.08, 0.64, -2.372],
-      [-1.13, 0.42, -2.374],
-      [-1.155, 0.28, -2.372],
-      [-1.16, 0.355, -2.368],
-    ],
-    0.0048,
-  );
-
-  // Monitor DisplayPort / HDMI video cable -> System Unit (PC Tower) GPU port
-  addCableCurve(
-    'cable_monitor_video',
-    [
-      [-0.93, 0.82, -2.26],
-      [-0.98, 0.71, -2.34],
-      [-1.16, 0.66, -2.365],
-      [-1.34, 0.50, -2.35],
-      [-1.42, 0.29, -2.29],
+      [-1.46, 0.145, -2.255],
+      [-1.455, 0.075, -2.342],
+      [-1.36, 0.046, -2.362],
+      [-0.88, 0.045, -2.364],
+      [-0.32, 0.045, -2.362],
+      [-0.12, 0.052, -2.342],
+      [-0.07, 0.088, -2.292],
+      [socketXs[0], stripTopY + 0.044, stripZ],
     ],
     0.0046,
   );
 
-  // Keyboard USB cable -> across desk -> System Unit (PC Tower) rear USB
+  // Socket 2 (X = +0.015) <- Monitor AC power cable (rear panel at Z = -2.223) -> behind desk -> Floor Strip Socket 2
+  addCableCurve(
+    'cable_monitor_power',
+    [
+      [-0.995, 0.865, -2.215],
+      [-1.002, 0.815, -2.298],
+      [-0.995, 0.71, -2.360],
+      [-0.86, 0.42, -2.368],
+      [-0.52, 0.18, -2.368],
+      [-0.18, 0.085, -2.362],
+      [-0.02, 0.082, -2.322],
+      [socketXs[1], stripTopY + 0.044, stripZ],
+    ],
+    0.0042,
+  );
+
+  // Socket 3 (X = +0.085) <- Articulated PC Desk Lamp (mesh_190, base center [-0.3227, 0.6934, -2.0939], back rim Z = -2.1602)
+  const pcLampCollarGeo = new THREE.CylinderGeometry(0.0052, 0.0074, 0.014, 10);
+  pcLampCollarGeo.rotateX(Math.PI / 2);
+  pcLampCollarGeo.translate(-0.3227, 0.6895, -2.164);
+  cableAndPlugGeos.push(pcLampCollarGeo);
+
+  addCableCurve(
+    'cable_pc_lamp_power',
+    [
+      [-0.3227, 0.6895, -2.14],
+      [-0.3227, 0.6895, -2.164],
+      [-0.318, 0.6878, -2.192],
+      [-0.275, 0.687, -2.265],
+      [-0.215, 0.687, -2.348],
+      [-0.17, 0.64, -2.366],
+      [-0.05, 0.44, -2.368],
+      [0.055, 0.22, -2.362],
+      [0.082, 0.118, -2.312],
+      [socketXs[2], stripTopY + 0.044, stripZ],
+    ],
+    0.0038,
+  );
+
+  // Monitor DisplayPort/HDMI video cable (rear panel right of stand neck) -> cleanly behind desk -> PC Tower GPU
+  addCableCurve(
+    'cable_monitor_video',
+    [
+      [-0.915, 0.865, -2.215],
+      [-0.955, 0.81, -2.295],
+      [-1.03, 0.71, -2.36],
+      [-1.18, 0.58, -2.37],
+      [-1.33, 0.43, -2.364],
+      [-1.415, 0.285, -2.332],
+      [-1.425, 0.255, -2.255],
+    ],
+    0.0042,
+  );
+
+  // Keyboard USB cable -> exits keyboard above extended mouse pad -> across desk around left of monitor base -> behind desk -> PC Tower rear USB
   addCableCurve(
     'cable_keyboard_usb',
     [
-      [-1.02, 0.692, -1.98],
-      [-1.04, 0.686, -2.14],
-      [-1.14, 0.686, -2.32],
-      [-1.28, 0.675, -2.365],
-      [-1.40, 0.48, -2.35],
-      [-1.45, 0.32, -2.29],
-    ],
-    0.0035,
-  );
-
-  // Mouse USB cable -> across desk -> System Unit (PC Tower) rear USB
-  addCableCurve(
-    'cable_mouse_usb',
-    [
-      [-0.56, 0.690, -1.97],
-      [-0.58, 0.686, -2.15],
-      [-0.76, 0.686, -2.32],
-      [-1.08, 0.686, -2.355],
-      [-1.30, 0.67, -2.365],
-      [-1.42, 0.46, -2.345],
-      [-1.45, 0.33, -2.29],
+      [-1.02, 0.6915, -1.936],
+      [-1.055, 0.6905, -2.012],
+      [-1.115, 0.687, -2.145],
+      [-1.16, 0.687, -2.295],
+      [-1.19, 0.687, -2.352],
+      [-1.225, 0.665, -2.368],
+      [-1.33, 0.51, -2.368],
+      [-1.435, 0.365, -2.335],
+      [-1.455, 0.34, -2.255],
     ],
     0.0032,
   );
 
-  // Headphones audio cable -> across desk -> System Unit (PC Tower) audio jack
+  // Mouse USB cable -> exits mouse above extended mouse pad -> across desk right side -> behind desk -> PC Tower rear USB
   addCableCurve(
-    'cable_headphones_audio',
+    'cable_mouse_usb',
     [
-      [-0.58, 0.692, -1.81],
-      [-0.49, 0.686, -1.98],
-      [-0.56, 0.686, -2.24],
-      [-0.86, 0.686, -2.35],
-      [-1.26, 0.675, -2.365],
-      [-1.41, 0.47, -2.34],
-      [-1.43, 0.34, -2.29],
+      [-0.56, 0.6915, -1.924],
+      [-0.572, 0.6905, -2.012],
+      [-0.585, 0.687, -2.11],
+      [-0.66, 0.687, -2.285],
+      [-0.76, 0.687, -2.352],
+      [-0.84, 0.662, -2.368],
+      [-1.1, 0.56, -2.37],
+      [-1.335, 0.44, -2.362],
+      [-1.425, 0.34, -2.33],
+      [-1.44, 0.315, -2.255],
     ],
     0.003,
   );
 
-  // Vanity Desk Lamp (mesh_193) power cable -> Wall Outlet C (1.656)
+  // Vanity Desk Lamp (mesh_193, base center [1.6557, 0.7542, -2.2217], back rim Z = -2.2679) -> Vanity Wall Outlet (1.68)
+  const vanityLampCollarGeo = new THREE.CylinderGeometry(0.005, 0.007, 0.013, 10);
+  vanityLampCollarGeo.rotateX(Math.PI / 2);
+  vanityLampCollarGeo.translate(1.6557, 0.754, -2.266);
+  cableAndPlugGeos.push(vanityLampCollarGeo);
+
   addCableCurve(
     'cable_vanity_lamp_power',
     [
-      [1.656, 0.755, -2.22],
-      [1.656, 0.750, -2.315],
-      [1.656, 0.72, -2.355],
-      [1.656, 0.52, -2.372],
-      [1.642, 0.28, -2.372],
-      [1.656, 0.355, -2.368],
+      [1.6557, 0.754, -2.24],
+      [1.6557, 0.754, -2.266],
+      [1.656, 0.7535, -2.295],
+      [1.656, 0.7525, -2.326],
+      [1.658, 0.745, -2.345],
+      [1.665, 0.7, -2.36],
+      [1.674, 0.52, -2.368],
+      [1.678, 0.295, -2.364],
+      [1.68, 0.348, -2.36],
     ],
-    0.0042,
+    0.0038,
   );
+
+  // 3D Moulded Rear Audio Terminal & Strain-Relief Plug on the back face of the single compact desktop speaker
+  // Speaker is centered at (-1.36, 0.683, -2.08) with rotY = 0.28 and half-depth = 0.03256m -> rear face center at (-1.3690, 0.700, -2.1113)
+  const spRearYaw = 0.28;
+  const spTermPlateGeo = new THREE.BoxGeometry(0.024, 0.028, 0.004);
+  spTermPlateGeo.rotateY(spRearYaw);
+  spTermPlateGeo.translate(-1.3687, 0.700, -2.1103);
+  cableAndPlugGeos.push(spTermPlateGeo);
+
+  const spPlugBarrelGeo = new THREE.CylinderGeometry(0.0058, 0.0058, 0.015, 12);
+  spPlugBarrelGeo.rotateX(Math.PI / 2);
+  spPlugBarrelGeo.rotateY(spRearYaw);
+  spPlugBarrelGeo.translate(-1.3705, 0.700, -2.1165);
+  cableAndPlugGeos.push(spPlugBarrelGeo);
+
+  const spStrainBootGeo = new THREE.CylinderGeometry(0.0036, 0.0056, 0.012, 10);
+  spStrainBootGeo.rotateX(Math.PI / 2);
+  spStrainBootGeo.rotateY(spRearYaw);
+  spStrainBootGeo.translate(-1.3732, 0.700, -2.1260);
+  cableAndPlugGeos.push(spStrainBootGeo);
+
+  // 3D Moulded Rear Audio Jack Plug seated flush in the rear I/O panel of the PC Tower (mesh_340, rear Z = -2.263)
+  const pcAudioPlugGeo = new THREE.CylinderGeometry(0.0056, 0.0056, 0.016, 12);
+  pcAudioPlugGeo.rotateX(Math.PI / 2);
+  pcAudioPlugGeo.translate(-1.450, 0.365, -2.265);
+  cableAndPlugGeos.push(pcAudioPlugGeo);
+
+  const pcAudioBootGeo = new THREE.CylinderGeometry(0.0035, 0.0054, 0.012, 10);
+  pcAudioBootGeo.rotateX(Math.PI / 2);
+  pcAudioBootGeo.translate(-1.450, 0.365, -2.276);
+  cableAndPlugGeos.push(pcAudioBootGeo);
+
+  // Single compact desktop speaker audio cable -> anchored inside speaker rear jack -> through strain-relief boot ->
+  // across desk -> over rear desk edge -> plugged straight into PC Tower rear audio I/O jack
+  addCableCurve(
+    'cable_speaker_single',
+    [
+      [-1.364, 0.700, -2.094],
+      [-1.369, 0.700, -2.1113],
+      [-1.3735, 0.699, -2.127],
+      [-1.378, 0.6865, -2.156],
+      [-1.384, 0.6862, -2.248],
+      [-1.391, 0.6862, -2.338],
+      [-1.398, 0.674, -2.357],
+      [-1.415, 0.632, -2.368],
+      [-1.436, 0.485, -2.366],
+      [-1.448, 0.372, -2.322],
+      [-1.450, 0.365, -2.276],
+      [-1.450, 0.365, -2.248],
+    ],
+    0.0033,
+  );
+
+  // 12. CUSTOM-DESIGNED EXTENDED DESK MOUSE PAD under the keyboard (mesh_229) and mouse (mesh_232) on the computer desk (Y = 0.683)
+  const padW = 0.89;
+  const padD = 0.35;
+  const padH = 0.0034;
+  const padCenterX = -0.925;
+  const padCenterZ = -1.855;
+  const deskSurfaceY = 0.683;
+
+  // Lift keyboard and mouse so they sit cleanly atop the extended desk mat,
+  // and shift headphones (mesh_231) slightly right so they sit neatly on the wood desk beside the mouse pad
+  const kbMesh = roomRoot.getObjectByName('mesh_229');
+  if (kbMesh) {
+    kbMesh.position.y += padH + 0.0026;
+    kbMesh.updateMatrix();
+  }
+  const mouseMesh = roomRoot.getObjectByName('mesh_232');
+  if (mouseMesh) {
+    mouseMesh.position.y += padH + 0.0018;
+    mouseMesh.updateMatrix();
+  }
+  const headphonesMesh = roomRoot.getObjectByName('mesh_231');
+  if (headphonesMesh) {
+    headphonesMesh.position.x += 0.21;
+    headphonesMesh.position.z += 0.02;
+    headphonesMesh.updateMatrix();
+  }
+
+  // Build guaranteed-solid rounded-rectangle slab geometry with upward-facing top cap and planar [0..1] UVs
+  const createRoundedSlabGeo = (
+    w: number,
+    d: number,
+    h: number,
+    r: number,
+  ): THREE.BufferGeometry => {
+    const hw = w * 0.5;
+    const hd = d * 0.5;
+    const shape = new THREE.Shape();
+    shape.moveTo(-hw + r, -hd);
+    shape.lineTo(hw - r, -hd);
+    shape.absarc(hw - r, -hd + r, r, -Math.PI / 2, 0, false);
+    shape.lineTo(hw, hd - r);
+    shape.absarc(hw - r, hd - r, r, 0, Math.PI / 2, false);
+    shape.lineTo(-hw + r, hd);
+    shape.absarc(-hw + r, hd - r, r, Math.PI / 2, Math.PI, false);
+    shape.lineTo(-hw, -hd + r);
+    shape.absarc(-hw + r, -hd + r, r, Math.PI, Math.PI * 1.5, false);
+
+    const topGeo = new THREE.ShapeGeometry(shape, 12).toNonIndexed();
+    topGeo.rotateX(-Math.PI / 2);
+    topGeo.translate(0, h, 0);
+
+    const pts = shape.getPoints(12);
+    const rimPos: number[] = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i];
+      const p1 = pts[i + 1];
+      const x0 = p0.x;
+      const z0 = -p0.y;
+      const x1 = p1.x;
+      const z1 = -p1.y;
+      rimPos.push(
+        x0, 0, z0, x1, 0, z1, x1, h, z1,
+        x0, 0, z0, x1, h, z1, x0, h, z0,
+      );
+    }
+    const rimGeo = new THREE.BufferGeometry();
+    rimGeo.setAttribute('position', new THREE.Float32BufferAttribute(rimPos, 3));
+    rimGeo.computeVertexNormals();
+    rimGeo.setAttribute(
+      'uv',
+      new THREE.Float32BufferAttribute(new Float32Array((rimPos.length / 3) * 2), 2),
+    );
+
+    const merged = mergeGeometries([topGeo, rimGeo], false)!;
+    topGeo.dispose();
+    rimGeo.dispose();
+
+    const posAttr = merged.attributes.position as THREE.BufferAttribute;
+    const uvAttr = merged.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < posAttr.count; i++) {
+      const u = (posAttr.getX(i) + hw) / w;
+      const v = 1.0 - (posAttr.getZ(i) + hd) / d;
+      uvAttr.setXY(i, Math.max(0, Math.min(1, u)), Math.max(0, Math.min(1, v)));
+    }
+    uvAttr.needsUpdate = true;
+    return merged;
+  };
+
+  // Build custom high-resolution stealth matte-black woven cloth deskmat texture (1024x402)
+  const buildExtendedMousePadTexture = (): THREE.CanvasTexture => {
+    const cw = 1024;
+    const ch = 402;
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d')!;
+
+    // 1. Deep matte-black ballistic cloth base gradient
+    const bgGrad = ctx.createLinearGradient(0, 0, cw, ch);
+    bgGrad.addColorStop(0, '#101114');
+    bgGrad.addColorStop(0.5, '#0c0d10');
+    bgGrad.addColorStop(1, '#0e0f12');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, cw, ch);
+
+    // 2. Subtle cordura / micro-weave fabric grain across the surface
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.018)';
+    for (let y = 0; y < ch; y += 3) {
+      ctx.fillRect(0, y, cw, 1);
+    }
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+    for (let x = 0; x < cw; x += 3) {
+      ctx.fillRect(x, 0, 1, ch);
+    }
+    ctx.restore();
+
+    // 3. Understated tonal dark-charcoal geometric panel accents (monochrome black-on-black)
+    ctx.save();
+    ctx.fillStyle = 'rgba(26, 28, 34, 0.42)';
+    ctx.beginPath();
+    ctx.moveTo(cw * 0.58, 0);
+    ctx.lineTo(cw, 0);
+    ctx.lineTo(cw, ch * 0.65);
+    ctx.lineTo(cw * 0.72, ch);
+    ctx.lineTo(cw * 0.36, ch);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle matte charcoal topographic contours
+    for (let layer = 0; layer < 9; layer++) {
+      const yBase = 36 + layer * 40;
+      ctx.strokeStyle = layer % 2 === 0 ? 'rgba(42, 45, 54, 0.36)' : 'rgba(30, 32, 39, 0.44)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (let x = 0; x <= cw; x += 14) {
+        const nx = x / cw;
+        const wave1 = Math.sin(nx * Math.PI * 2.8 + layer * 0.6) * 22;
+        const wave2 = Math.cos(nx * Math.PI * 4.5 - layer * 0.35) * 12;
+        const y = yBase + wave1 + wave2;
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 4. Subtle tonal mouse-zone alignment reticle & corner brackets on the right side
+    ctx.save();
+    const rx = 875;
+    const ry = 200;
+    ctx.strokeStyle = 'rgba(62, 66, 78, 0.34)';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.arc(rx, ry, 30, 0, Math.PI * 2);
+    ctx.moveTo(rx - 40, ry);
+    ctx.lineTo(rx - 18, ry);
+    ctx.moveTo(rx + 18, ry);
+    ctx.lineTo(rx + 40, ry);
+    ctx.moveTo(rx, ry - 40);
+    ctx.lineTo(rx, ry - 18);
+    ctx.moveTo(rx, ry + 18);
+    ctx.lineTo(rx, ry + 40);
+    ctx.stroke();
+
+    // Minimalist stealth corner framing brackets
+    ctx.strokeStyle = 'rgba(66, 70, 82, 0.38)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(28, 52);
+    ctx.lineTo(28, 28);
+    ctx.lineTo(62, 28);
+    ctx.moveTo(cw - 28, 52);
+    ctx.lineTo(cw - 28, 28);
+    ctx.lineTo(cw - 62, 28);
+    ctx.moveTo(28, ch - 52);
+    ctx.lineTo(28, ch - 28);
+    ctx.lineTo(62, ch - 28);
+    ctx.moveTo(cw - 28, ch - 52);
+    ctx.lineTo(cw - 28, ch - 28);
+    ctx.lineTo(cw - 62, ch - 28);
+    ctx.stroke();
+
+    // Minimal monochrome woven brand tab on bottom-right
+    ctx.fillStyle = '#17191f';
+    ctx.beginPath();
+    ctx.roundRect(cw - 148, ch - 46, 108, 18, 3);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(161, 161, 170, 0.55)';
+    ctx.font = '600 9px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+    ctx.fillText('STEALTH MAT · 900x350', cw - 140, ch - 34);
+    ctx.restore();
+
+    // 5. Realistic black-on-charcoal perimeter overlock stitching
+    ctx.save();
+    ctx.strokeStyle = 'rgba(54, 58, 68, 0.55)';
+    ctx.lineWidth = 2.8;
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath();
+    ctx.roundRect(10, 10, cw - 20, ch - 20, 20);
+    ctx.stroke();
+    ctx.restore();
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  // Outer stitched black overlock border trim
+  const padBorderGeo = createRoundedSlabGeo(padW, padD, padH, 0.022);
+  padBorderGeo.translate(padCenterX, deskSurfaceY, padCenterZ);
+
+  const padBorderMat = new THREE.MeshLambertMaterial({
+    name: 'extended_mousepad_border_mat',
+    color: 0x111216,
+  });
+  const padBorderMesh = new THREE.Mesh(padBorderGeo, padBorderMat);
+  padBorderMesh.name = 'extended_desk_mousepad_border';
+  padBorderMesh.castShadow = false;
+  padBorderMesh.receiveShadow = true;
+  roomRoot.add(padBorderMesh);
+  addedWallMeshes.push(padBorderMesh);
+
+  // Inner matte-black cloth surface with normalized [0..1] planar UVs
+  const innerW = padW - 0.010;
+  const innerD = padD - 0.010;
+  const padInnerGeo = createRoundedSlabGeo(innerW, innerD, padH + 0.0008, 0.018);
+  padInnerGeo.translate(padCenterX, deskSurfaceY, padCenterZ);
+
+  const padInnerMat = new THREE.MeshLambertMaterial({
+    name: 'extended_mousepad_surface_mat',
+    color: 0xffffff,
+    map: buildExtendedMousePadTexture(),
+  });
+  const padInnerMesh = new THREE.Mesh(padInnerGeo, padInnerMat);
+  padInnerMesh.name = 'extended_desk_mousepad_surface';
+  padInnerMesh.castShadow = false;
+  padInnerMesh.receiveShadow = true;
+  roomRoot.add(padInnerMesh);
+  addedWallMeshes.push(padInnerMesh);
 
   if (cableAndPlugGeos.length > 0) {
     const mergedCablesGeo = mergeGeometries(cableAndPlugGeos, false);
@@ -628,23 +1102,30 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
 
   return {
     monitorTransform,
-    tallMirrorTransform,
     vanityMirrorTransform,
     localObstacles: [
-      // Top-Left Bed
-      { minX: -2.38, maxX: -0.32, minZ: 0.88, maxZ: 2.38 },
-      // Sofa chair with armrests near the bed facing window
-      { minX: -1.24, maxX: -0.44, minZ: -0.02, maxZ: 0.76 },
-      // Wardrobe + trash can along +Z wall near the bed
-      { minX: -0.15, maxX: 1.38, minZ: 1.76, maxZ: 2.42 },
-      // Top-Center Desk with a flower pot centered under window
-      { minX: -2.38, maxX: -1.86, minZ: -0.5, maxZ: 0.5 },
-      // Right wall (-Z) Desk with PC + Swivel Chair
-      { minX: -1.75, maxX: -0.15, minZ: -2.42, maxZ: -1.0 },
-      // 4-drawer chest + Desk with mirror + vanity stool along -Z wall
-      { minX: 0.35, maxX: 2.55, minZ: -2.42, maxZ: -1.56 },
-      // Open-space Floor Desk (shifted so its rug/mattress never overlaps the bed)
-      { minX: 0.72, maxX: 1.44, minZ: -1.38, maxZ: 0.34 },
+      // Bed (mesh_176)
+      { kind: 'box', minX: -2.33, maxX: -0.36, minZ: 0.93, maxZ: 2.29 },
+      // Plush armchair near the bed facing the window (mesh_276)
+      { kind: 'box', minX: -1.18, maxX: -0.5, minZ: 0.02, maxZ: 0.7 },
+      // Wardrobe along +Z wall (mesh_304 + doors)
+      { kind: 'box', minX: -0.1, maxX: 1.01, minZ: 1.8, maxZ: 2.4 },
+      // Small round trash can beside the wardrobe (mesh_218)
+      { kind: 'circle', cx: 1.18, cz: 2.22, r: 0.12 },
+      // White 2-door cabinet centered under the window (mesh_203)
+      { kind: 'box', minX: -2.33, maxX: -1.94, minZ: -0.45, maxZ: 0.45 },
+      // PC Desk + under-desk PC tower along -Z wall (mesh_221, mesh_340)
+      { kind: 'box', minX: -1.7, maxX: -0.2, minZ: -2.35, maxZ: -1.51 },
+      // Round PC swivel chair in front of left half of PC desk (mesh_180)
+      { kind: 'circle', cx: -1.29, cz: -1.16, r: 0.27 },
+      // 4-drawer chest along -Z wall (mesh_242) — separate from vanity desk so the gap between them is walkable
+      { kind: 'box', minX: 0.45, maxX: 0.85, minZ: -2.4, maxZ: -1.98 },
+      // Vanity desk with mirror along -Z wall (mesh_183)
+      { kind: 'box', minX: 1.51, maxX: 2.53, minZ: -2.32, maxZ: -1.81 },
+      // Round vanity stool in front of the vanity desk (mesh_289)
+      { kind: 'circle', cx: 1.96, cz: -1.78, r: 0.17 },
+      // Low Floor Desk table only (mesh_274 Y > 0.12); flat floor cushions and rug around it remain walkable
+      { kind: 'box', minX: 0.76, maxX: 1.4, minZ: -0.91, maxZ: -0.13 },
     ],
     // Open floor beside the Floor Desk, looking toward the Window Desk, Bed, and PC Desk
     localSpawnX: 0.15,

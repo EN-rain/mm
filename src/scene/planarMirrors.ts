@@ -33,7 +33,6 @@ export interface PlanarMirrorsOptions {
   rtWidth: number;
   rtHeight: number;
   isSoftwareGl: boolean;
-  tallMirrorTransform?: THREE.Matrix4;
   vanityMirrorTransform?: THREE.Matrix4;
 }
 
@@ -99,7 +98,6 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
     rtWidth,
     rtHeight,
     isSoftwareGl,
-    tallMirrorTransform,
     vanityMirrorTransform,
   } = opts;
   const planarMirrors: PlanarMirrorEntry[] = [];
@@ -219,25 +217,7 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
     };
   }
 
-  // 1. Tall leaning bedroom floor mirror (mesh_185)
-  createPlanarMirror(
-    transformMirrorCfg(
-      {
-        hostName: 'mesh_185',
-        center: new THREE.Vector3(-2.1934, 0.779, -1.4286),
-        frontOffset: 0.019,
-        w: 0.34,
-        h: 1.275,
-        R: new THREE.Vector3(0.22526, 0.0, -0.9743),
-        U: new THREE.Vector3(-0.20697, 0.97718, -0.04785),
-        N: new THREE.Vector3(0.95206, 0.21243, 0.22012),
-        cornerR: 0.032,
-      },
-      tallMirrorTransform,
-    ),
-  );
-
-  // 2. Vanity table mirror (mesh_184)
+  // Vanity table mirror (mesh_184)
   createPlanarMirror(
     transformMirrorCfg(
       {

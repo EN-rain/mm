@@ -116,9 +116,10 @@ export function createPostProcessPipeline(
       }
 
       vec3 bloomTap(vec2 uv, float wt) {
-        vec3 s = texture2D(tColor, uv).rgb;
+        vec4 s = texture2D(tColor, uv);
+        if (s.a < 0.5) return vec3(0.0);
         if (max(s.r, max(s.g, s.b)) <= 0.88) return vec3(0.0);
-        vec3 sr = linearToSRGB(s);
+        vec3 sr = linearToSRGB(s.rgb);
         return sr * smoothstep(0.95, 1.04, max(sr.r, max(sr.g, sr.b))) * wt;
       }
 
@@ -129,7 +130,14 @@ export function createPostProcessPipeline(
 
       void main() {
         vec2 texel = 1.0 / uResolution;
-        vec3 col = linearToSRGB(texture2D(tColor, vUv).rgb);
+        vec4 rawSample = texture2D(tColor, vUv);
+        vec3 col = linearToSRGB(rawSample.rgb);
+
+        // Bypass post-process shader completely on raw UI screens (phone & desktop monitor)
+        if (rawSample.a < 0.5) {
+          gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+          return;
+        }
 
         // Dreamy 3-ring window sunlight bloom (precomputed offsets + fast linear threshold avoids 54 pow() calls on non-bloom pixels)
         if (uBloomStrength > 0.001) {
@@ -247,6 +255,7 @@ export function createPostProcessPipeline(
     ) {
       // Pass 1: Color + baked soft shadows -> colorRT + depthTex
       r.setRenderTarget(colorRT);
+      r.setClearAlpha(1);
       r.clear();
       r.render(scene, cam);
 

@@ -21,7 +21,7 @@ interface ExploreControllerOptions {
   domElement: HTMLCanvasElement;
   roomOrigin: THREE.Vector3;
   floorY: number;
-  layoutObstacles: ObstacleBox[];
+  layoutObstacles: ExploreObstacle[];
   spawnX: number;
   spawnZ: number;
   spawnYaw: number;
@@ -30,12 +30,9 @@ interface ExploreControllerOptions {
   onPointerLockChange: (isLocked: boolean) => void;
 }
 
-interface ObstacleBox {
-  minX: number;
-  maxX: number;
-  minZ: number;
-  maxZ: number;
-}
+type ExploreObstacle =
+  | { kind?: 'box'; minX: number; maxX: number; minZ: number; maxZ: number }
+  | { kind: 'circle'; cx: number; cz: number; r: number };
 
 interface ExploreEnterFly {
   fromPos: THREE.Vector3;
@@ -70,75 +67,104 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
   const bedroomCenterX = roomOrigin.x;
   const bedroomCenterZ = roomOrigin.z;
 
+  // Petite character capsule radius (0.16m) gives accurate clearance through real gaps while preventing camera near-clip
+  const PLAYER_RADIUS = 0.16;
+
+  // Room interior walls (mesh_275: X -2.38..2.64, Z -2.40..2.40) inset tightly by player radius
   const walkBounds = {
-    minX: bedroomCenterX - 2.1,
-    maxX: bedroomCenterX + 2.34,
-    minZ: bedroomCenterZ - 2.12,
-    maxZ: bedroomCenterZ + 2.12,
+    minX: bedroomCenterX - 2.21,
+    maxX: bedroomCenterX + 2.47,
+    minZ: bedroomCenterZ - 2.23,
+    maxZ: bedroomCenterZ + 2.23,
   };
 
-  const obstacles: ObstacleBox[] = layoutObstacles.map((b) => ({
-    minX: bedroomCenterX + b.minX,
-    maxX: bedroomCenterX + b.maxX,
-    minZ: bedroomCenterZ + b.minZ,
-    maxZ: bedroomCenterZ + b.maxZ,
-  }));
+  const obstacles: ExploreObstacle[] = layoutObstacles.map((obs) =>
+    obs.kind === 'circle'
+      ? {
+          kind: 'circle',
+          cx: bedroomCenterX + obs.cx,
+          cz: bedroomCenterZ + obs.cz,
+          r: obs.r,
+        }
+      : {
+          kind: 'box',
+          minX: bedroomCenterX + obs.minX,
+          maxX: bedroomCenterX + obs.maxX,
+          minZ: bedroomCenterZ + obs.minZ,
+          maxZ: bedroomCenterZ + obs.maxZ,
+        },
+  );
 
-  function pushOutOfObstacles(px: number, pz: number) {
+  const _resolvedPos = { x: 0, z: 0 };
+
+  // Smooth iterative circle-vs-AABB and circle-vs-circle solver (glides smoothly around corners and round furniture)
+  function resolveCircleCollisions(px: number, pz: number) {
     let x = Math.max(walkBounds.minX, Math.min(walkBounds.maxX, px));
     let z = Math.max(walkBounds.minZ, Math.min(walkBounds.maxZ, pz));
-    for (let pass = 0; pass < 2; pass++) {
+
+    for (let pass = 0; pass < 4; pass++) {
       for (let i = 0; i < obstacles.length; i++) {
-        const b = obstacles[i];
-        if (x > b.minX && x < b.maxX && z > b.minZ && z < b.maxZ) {
-          const cands = [
-            { x: b.minX - 0.06, z },
-            { x: b.maxX + 0.06, z },
-            { x, z: b.minZ - 0.06 },
-            { x, z: b.maxZ + 0.06 },
-          ].filter(
-            (c) =>
-              c.x >= walkBounds.minX &&
-              c.x <= walkBounds.maxX &&
-              c.z >= walkBounds.minZ &&
-              c.z <= walkBounds.maxZ,
-          );
-          if (cands.length > 0) {
-            cands.sort(
-              (a, c) => Math.hypot(a.x - x, a.z - z) - Math.hypot(c.x - x, c.z - z),
-            );
-            x = cands[0].x;
-            z = cands[0].z;
+        const obs = obstacles[i];
+        if (obs.kind === 'circle') {
+          const dx = x - obs.cx;
+          const dz = z - obs.cz;
+          const minDist = PLAYER_RADIUS + obs.r;
+          const distSq = dx * dx + dz * dz;
+          if (distSq < minDist * minDist) {
+            if (distSq > 1e-8) {
+              const dist = Math.sqrt(distSq);
+              const push = minDist - dist;
+              x += (dx / dist) * push;
+              z += (dz / dist) * push;
+            } else {
+              x += minDist;
+            }
+          }
+        } else {
+          const cx = Math.max(obs.minX, Math.min(obs.maxX, x));
+          const cz = Math.max(obs.minZ, Math.min(obs.maxZ, z));
+          const dx = x - cx;
+          const dz = z - cz;
+          const distSq = dx * dx + dz * dz;
+          if (distSq < PLAYER_RADIUS * PLAYER_RADIUS) {
+            if (distSq > 1e-8) {
+              const dist = Math.sqrt(distSq);
+              const push = PLAYER_RADIUS - dist;
+              x += (dx / dist) * push;
+              z += (dz / dist) * push;
+            } else {
+              const dLeft = x - obs.minX;
+              const dRight = obs.maxX - x;
+              const dBack = z - obs.minZ;
+              const dFront = obs.maxZ - z;
+              const m = Math.min(dLeft, dRight, dBack, dFront);
+              if (m === dLeft) x = obs.minX - PLAYER_RADIUS;
+              else if (m === dRight) x = obs.maxX + PLAYER_RADIUS;
+              else if (m === dBack) z = obs.minZ - PLAYER_RADIUS;
+              else z = obs.maxZ + PLAYER_RADIUS;
+            }
           }
         }
       }
+      x = Math.max(walkBounds.minX, Math.min(walkBounds.maxX, x));
+      z = Math.max(walkBounds.minZ, Math.min(walkBounds.maxZ, z));
     }
-    return { x, z };
+
+    _resolvedPos.x = x;
+    _resolvedPos.z = z;
+    return _resolvedPos;
   }
 
-  function resolveWalkPos(nx: number, nz: number, ox: number, oz: number) {
-    let x = Math.max(walkBounds.minX, Math.min(walkBounds.maxX, nx));
-    let z = Math.max(walkBounds.minZ, Math.min(walkBounds.maxZ, nz));
-    for (let i = 0; i < obstacles.length; i++) {
-      const b = obstacles[i];
-      if (x > b.minX && x < b.maxX && z > b.minZ && z < b.maxZ) {
-        const tryX = Math.max(walkBounds.minX, Math.min(walkBounds.maxX, ox));
-        const tryZ = Math.max(walkBounds.minZ, Math.min(walkBounds.maxZ, oz));
-        if (!(tryX > b.minX && tryX < b.maxX && z > b.minZ && z < b.maxZ)) {
-          x = tryX;
-        } else if (!(x > b.minX && x < b.maxX && tryZ > b.minZ && tryZ < b.maxZ)) {
-          z = tryZ;
-        } else {
-          x = tryX;
-          z = tryZ;
-        }
-      }
-    }
-    return { x, z };
+  function pushOutOfObstacles(px: number, pz: number) {
+    return resolveCircleCollisions(px, pz);
   }
 
-  const EYE_HEIGHT = bedroomFloorY + 1.31; // Grounded at Mita's neck/collarbone level
-  const BODY_BACK_OFFSET = 0.132;
+  function resolveWalkPos(nx: number, nz: number, _ox: number, _oz: number) {
+    return resolveCircleCollisions(nx, nz);
+  }
+
+  const EYE_HEIGHT = bedroomFloorY + 1.14; // Grounded at Smol Raiden's eye level
+  const BODY_BACK_OFFSET = 0.115;
   let exploreActive = false;
   let exploreDragging = false;
   let exploreLastX = 0;
@@ -195,6 +221,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     neck2RestQ: THREE.Quaternion;
     neck1RestQ: THREE.Quaternion;
     headRestQ: THREE.Quaternion;
+    joints: Array<[THREE.Bone, number, number, number]>;
   }
   let headRig: HeadRig | null = null;
 
@@ -220,140 +247,89 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
   }
   let skirtRig: SkirtRig | null = null;
 
-  // Procedural Right-Arm Mirror Phone-Holding Rig (so Mita's real right arm + sculpted gripping hand holds her phone in mirrors)
+  // Procedural Right-Arm Mirror Phone-Holding Rig (poses Raiden's real VRM right arm, wrist, fingers & sleeves in mirror reflections)
+  interface FingerGripSpec {
+    bone: THREE.Bone;
+    savedQ: THREE.Quaternion;
+    gripQ: THREE.Quaternion;
+  }
   interface PhoneArmRig {
+    rightShoulder: THREE.Bone | null;
     rightArm: THREE.Bone;
     rightElbow: THREE.Bone;
     rightWrist: THREE.Bone;
-    rightHandScaleBones: THREE.Bone[];
-    armIdleQ: THREE.Quaternion;
-    elbowIdleQ: THREE.Quaternion;
+    fingers: FingerGripSpec[];
+    sleeveBones: THREE.Bone[];
+    savedShoulderQ: THREE.Quaternion;
     savedArmQ: THREE.Quaternion;
     savedElbowQ: THREE.Quaternion;
+    savedWristQ: THREE.Quaternion;
+    savedSleeveQs: THREE.Quaternion[];
+    shoulderTargetQ: THREE.Quaternion;
     isPosedForMirror: boolean;
   }
   let phoneArmRig: PhoneArmRig | null = null;
 
-  // Sculpted hand gripping phone (Body_Hand + MitaPhoneBody from mita_hand_phone.glb) on Layer 1 (mirror-only layer)
+  // Procedural Smol-proportioned smartphone on Layer 1 (mirror-only, attached directly to Raiden's Right wrist bone)
   const mirrorPhoneGroup = new THREE.Group();
+  mirrorPhoneGroup.name = 'RaidenMirrorPhone';
   mirrorPhoneGroup.visible = false;
   mirrorPhoneGroup.layers.set(1);
-  mitaBodyGroup.add(mirrorPhoneGroup);
 
-  const mirrorHandPhoneLoader = new GLTFLoader();
-  mirrorHandPhoneLoader.load(
-    '/assets/mita_hand_phone.glb',
-    (hpGltf) => {
-      if (disposed) return;
-      const hpRoot = hpGltf.scene;
-      const keepMeshes: THREE.Mesh[] = [];
-      const removeObjs: THREE.Object3D[] = [];
-      hpRoot.traverse((o) => {
-        if (!(o as THREE.Mesh).isMesh) return;
-        const m = o as THREE.Mesh;
-        // Keep only the sculpted gripping hand (Body_Hand) and smartphone (MitaPhoneBody);
-        // discard Sweater001_Hand because Mita's connected Sweater001 sleeve connects at Right_wrist!
-        if (m.name.toLowerCase().includes('sweater')) {
-          removeObjs.push(m);
-        } else {
-          keepMeshes.push(m);
-        }
-      });
-      removeObjs.forEach((m) => {
-        m.visible = false;
-        if (m.parent) m.parent.remove(m);
-      });
+  const phoneBodyGeo = new THREE.BoxGeometry(0.056, 0.0072, 0.114);
+  const phoneBodyMat = new THREE.MeshLambertMaterial({ color: linearHex(0x211530) });
+  const phoneBodyMesh = new THREE.Mesh(phoneBodyGeo, phoneBodyMat);
+  phoneBodyMesh.layers.set(1);
+  mirrorPhoneGroup.add(phoneBodyMesh);
 
-      keepMeshes.forEach((obj) => {
-        obj.castShadow = false;
-        obj.receiveShadow = false;
-        obj.frustumCulled = false;
-        obj.layers.set(1);
+  // Subtle dark anime outline around phone body
+  const phoneOutlineGeo = new THREE.BoxGeometry(0.0595, 0.0102, 0.1175);
+  const phoneOutlineMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0x261436),
+    side: THREE.BackSide,
+  });
+  const phoneOutlineMesh = new THREE.Mesh(phoneOutlineGeo, phoneOutlineMat);
+  phoneOutlineMesh.layers.set(1);
+  mirrorPhoneGroup.add(phoneOutlineMesh);
 
-        // Straighten & taper the angled FPS lower-wrist stub on Body_Hand so it seats vertically inside Mita's third-person sweater cuff
-        if (obj.name.toLowerCase().includes('body') && obj.geometry?.attributes?.position) {
-          const pos = obj.geometry.attributes.position as THREE.BufferAttribute;
-          for (let i = 0; i < pos.count; i++) {
-            let x = pos.getX(i);
-            const y = pos.getY(i);
-            let z = pos.getZ(i);
-            // Eliminate the +X sideways FPS forearm flare below the thumb base (y < -0.012, x > -0.005)
-            if (y < -0.012 && x > -0.005) {
-              const t = Math.min(1.0, (-0.012 - y) / 0.042);
-              const maxAllowedX = 0.044 - t * 0.022;
-              if (x > maxAllowedX) {
-                x = maxAllowedX + (x - maxAllowedX) * (1.0 - 0.88 * t);
-              }
-              z = z + (-0.022 - z) * (0.35 * t);
-            }
-            // Taper the bottom wrist cut rim (y < -0.048, where there are 0 finger vertices) into a neat vertical wrist plug
-            if (y < -0.048) {
-              const tRim = Math.min(1.0, (-0.048 - y) / 0.032);
-              const cx = 0.014;
-              const cz = -0.022;
-              x = x + (cx - x) * (0.55 * tRim);
-              z = z + (cz - z) * (0.55 * tRim);
-            }
-            pos.setXYZ(i, x, y, z);
-          }
-          pos.needsUpdate = true;
-          obj.geometry.computeVertexNormals();
-        }
+  // Back camera island + dual lenses on +Y (mirror-facing back of smartphone)
+  const camIslandGeo = new THREE.BoxGeometry(0.019, 0.0022, 0.032);
+  const camIslandMat = new THREE.MeshLambertMaterial({ color: linearHex(0x32204a) });
+  const camIslandMesh = new THREE.Mesh(camIslandGeo, camIslandMat);
+  camIslandMesh.position.set(-0.014, 0.0044, -0.034);
+  camIslandMesh.layers.set(1);
+  mirrorPhoneGroup.add(camIslandMesh);
 
-        const origMats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        const animeMats = origMats.map((mat) => {
-          if (!mat) return mat;
-          const std = mat as THREE.MeshStandardMaterial;
-          if (std.map) {
-            std.map.colorSpace = THREE.SRGBColorSpace;
-            std.map.anisotropy = Math.min(maxAniso, 8);
-          }
-          if (std.name === 'PhoneFrame' || std.name === 'PhoneScreenBg' || !std.map) {
-            return new THREE.MeshBasicMaterial({
-              color:
-                std.name === 'PhoneScreenBg'
-                  ? new THREE.Color(0x120b1a)
-                  : new THREE.Color(0x1e1429),
-              side: THREE.DoubleSide,
-            });
-          }
-          return new THREE.MeshBasicMaterial({
-            map: std.map || null,
-            color: linearHex(0xf7efea),
-            side: THREE.DoubleSide,
-          });
-        });
-        obj.material = Array.isArray(obj.material) ? animeMats : animeMats[0];
+  const camLensGeo = new THREE.CylinderGeometry(0.0052, 0.0052, 0.0018, 12);
+  const camLensMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x140c20) });
+  const camRingGeo = new THREE.CylinderGeometry(0.0064, 0.0064, 0.0012, 12);
+  const camRingMat = new THREE.MeshLambertMaterial({ color: linearHex(0xc9b0e8) });
+  for (const lz of [-0.041, -0.027]) {
+    const ring = new THREE.Mesh(camRingGeo, camRingMat);
+    ring.position.set(-0.014, 0.0056, lz);
+    ring.layers.set(1);
+    mirrorPhoneGroup.add(ring);
+    const lens = new THREE.Mesh(camLensGeo, camLensMat);
+    lens.position.set(-0.014, 0.0061, lz);
+    lens.layers.set(1);
+    mirrorPhoneGroup.add(lens);
+  }
 
-        const outlineMat = new THREE.MeshBasicMaterial({
-          color: new THREE.Color(0x3b1829),
-          side: THREE.BackSide,
-        });
-        const hullThickness = 0.002;
-        outlineMat.onBeforeCompile = (shader) => {
-          shader.vertexShader = shader.vertexShader.replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>
-            transformed += normalize(normal) * ${hullThickness.toFixed(4)};`,
-          );
-        };
-        const outlineMesh = new THREE.Mesh(obj.geometry, outlineMat);
-        outlineMesh.name = `${obj.name}_mirror_outline`;
-        outlineMesh.frustumCulled = false;
-        outlineMesh.layers.set(1);
-        outlineMesh.position.copy(obj.position);
-        outlineMesh.quaternion.copy(obj.quaternion);
-        outlineMesh.scale.copy(obj.scale);
-        if (obj.parent) obj.parent.add(outlineMesh);
-      });
+  // Front lit Contacts screen on -Y (faces Raiden's eyes)
+  const phoneFrontGeo = new THREE.PlaneGeometry(0.050, 0.104);
+  const phoneFrontMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0x6b478f),
+    side: THREE.FrontSide,
+  });
+  const phoneFrontMesh = new THREE.Mesh(phoneFrontGeo, phoneFrontMat);
+  phoneFrontMesh.position.set(0, -0.0039, 0);
+  phoneFrontMesh.rotation.x = Math.PI * 0.5;
+  phoneFrontMesh.layers.set(1);
+  mirrorPhoneGroup.add(phoneFrontMesh);
 
-      mirrorPhoneGroup.add(hpRoot);
-    },
-    undefined,
-    () => {
-      // Fallback only if asset fails
-    },
-  );
+  // Seated snugly in Raiden's Right wrist local frame (+X fingers, -Y palm normal, -Z thumb/up)
+  mirrorPhoneGroup.position.set(0.046, -0.020, -0.020);
+  mirrorPhoneGroup.rotation.y = -0.78;
 
   const _vArmP0 = new THREE.Vector3();
   const _vArmP1 = new THREE.Vector3();
@@ -362,6 +338,21 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
   const _qArmWorldDelta = new THREE.Quaternion();
   const _qArmParent = new THREE.Quaternion();
   const _qArmTargetLocal = new THREE.Quaternion();
+  const _vWristX = new THREE.Vector3();
+  const _vWristY = new THREE.Vector3();
+  const _vWristZ = new THREE.Vector3();
+  const _mWristBasis = new THREE.Matrix4();
+  const _qWristTargetW = new THREE.Quaternion();
+  const _qIdentity = new THREE.Quaternion();
+
+  function updateBoneMatrixFast(bone: THREE.Object3D) {
+    bone.updateMatrix();
+    if (bone.parent) {
+      bone.matrixWorld.multiplyMatrices(bone.parent.matrixWorld, bone.matrix);
+    } else {
+      bone.matrixWorld.copy(bone.matrix);
+    }
+  }
 
   function aimBoneDirBlended(
     bone: THREE.Bone,
@@ -372,11 +363,14 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     weight: number,
   ) {
     if (!bone.parent) return;
-    bone.updateMatrixWorld(true);
-    childBone.updateMatrixWorld(true);
-    bone.getWorldPosition(_vArmP0);
-    childBone.getWorldPosition(_vArmP1);
-    _vArmCurDir.subVectors(_vArmP1, _vArmP0).normalize();
+    // Fast O(1) local matrix updates (assumes bone.parent.matrixWorld is already current)
+    updateBoneMatrixFast(bone);
+    updateBoneMatrixFast(childBone);
+    _vArmP0.setFromMatrixPosition(bone.matrixWorld);
+    _vArmP1.setFromMatrixPosition(childBone.matrixWorld);
+    _vArmCurDir.subVectors(_vArmP1, _vArmP0);
+    if (_vArmCurDir.lengthSq() < 1e-10) return;
+    _vArmCurDir.normalize();
     _vArmTargetDir
       .set(charDirX, charDirY, charDirZ)
       .normalize()
@@ -390,7 +384,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
       .multiply(_qArmParent)
       .multiply(bone.quaternion);
     bone.quaternion.slerp(_qArmTargetLocal, weight);
-    bone.updateMatrixWorld(true);
+    updateBoneMatrixFast(bone);
   }
 
   // Pre-allocated scratch math objects (zero per-frame GC)
@@ -419,95 +413,89 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     let leftLeg: THREE.Bone | null = null;
     let leftKnee: THREE.Bone | null = null;
     let rightLeg: THREE.Bone | null = null;
+    let rightShoulder: THREE.Bone | null = null;
     let rightArm: THREE.Bone | null = null;
     let rightElbow: THREE.Bone | null = null;
     let rightWrist: THREE.Bone | null = null;
-    let rightItem: THREE.Bone | null = null;
-    let twistForearm2R: THREE.Bone | null = null;
-    const rightFingerRoots: THREE.Bone[] = [];
+    const rightBonesByName = new Map<string, THREE.Bone>();
 
     bRoot.traverse((o) => {
       if (!(o as THREE.Bone).isBone) return;
       const bone = o as THREE.Bone;
       // GLTFLoader sanitizes spaces to underscores (e.g. "Left leg" -> "Left_leg"), so normalize
-      const bn = bone.name.toLowerCase().replace(/[\s_.]+/g, '');
+      const bn = bone.name.toLowerCase().replace(/[\s_.+]+/g, '');
+      rightBonesByName.set(bn, bone);
       if (bn === 'chest') chest = bone;
       else if (bn === 'neck2') neck2 = bone;
-      else if (bn === 'neck1') neck1 = bone;
+      else if (bn === 'neck1' || bn === 'neck') neck1 = bone;
       else if (bn === 'head') headBone = bone;
       else if (bn === 'hips') hips = bone;
       else if (bn === 'leftleg') leftLeg = bone;
       else if (bn === 'leftknee') leftKnee = bone;
       else if (bn === 'rightleg') rightLeg = bone;
+      else if (bn === 'rightshoulder') rightShoulder = bone;
       else if (bn === 'rightarm') rightArm = bone;
       else if (bn === 'rightelbow') rightElbow = bone;
       else if (bn === 'rightwrist') rightWrist = bone;
-      else if (bn === 'rightitem') rightItem = bone;
-      else if (bn === 'twistforearm2r') twistForearm2R = bone;
-      else if (
-        bn === 'thumb0r' ||
-        bn === 'indexfinger1r' ||
-        bn === 'middlefinger1r' ||
-        bn === 'ringfinger1r' ||
-        bn === 'littlefinger1r'
-      ) {
-        rightFingerRoots.push(bone);
-      }
     });
 
     if (rightArm && rightElbow && rightWrist) {
-      const rightHandScaleBones: THREE.Bone[] = [...rightFingerRoots];
+      const rArmBone = rightArm as THREE.Bone;
+      const rElbowBone = rightElbow as THREE.Bone;
+      const rWristBone = rightWrist as THREE.Bone;
 
-      // Isolate Body's right palm & wrist skin weights (Right_wrist + TwistForearm2.R) onto Right_item (a child of Right_wrist)
-      // so we can retract 100% of Mita's open right hand + wrist skin during mirror phone view without shrinking Sweater001's wrist cuff!
-      if (rightItem) {
-        const rWristBone = rightWrist as THREE.Bone;
-        const rItemBone = rightItem as THREE.Bone;
-        const rTwist2Bone = twistForearm2R as THREE.Bone | null;
-        rItemBone.position.set(0, 0, 0);
-        rItemBone.quaternion.set(0, 0, 0, 1);
-        rItemBone.scale.set(1, 1, 1);
-        rItemBone.updateMatrixWorld(true);
+      // Attach Layer-1 smartphone directly to Raiden's real VRM Right wrist bone so her hand grips it with zero seam
+      rWristBone.add(mirrorPhoneGroup);
 
-        bRoot.traverse((o) => {
-          const sk = o as THREE.SkinnedMesh;
-          if (!sk.isSkinnedMesh || !sk.skeleton) return;
-          const wristIdx = sk.skeleton.bones.indexOf(rWristBone);
-          const itemIdx = sk.skeleton.bones.indexOf(rItemBone);
-          const twist2Idx = rTwist2Bone ? sk.skeleton.bones.indexOf(rTwist2Bone) : -1;
-          if (wristIdx < 0 || itemIdx < 0) return;
-          sk.skeleton.boneInverses[itemIdx].copy(sk.skeleton.boneInverses[wristIdx]);
-
-          // Remap Right_wrist and TwistForearm2.R -> Right_item on Body skin mesh (Body_outline shares the exact same geometry)
-          if (sk.name === 'Body' || sk.name.startsWith('Body.')) {
-            const siAttr = sk.geometry.attributes.skinIndex as THREE.BufferAttribute | undefined;
-            if (siAttr) {
-              for (let i = 0; i < siAttr.count; i++) {
-                const ix = siAttr.getX(i);
-                const iy = siAttr.getY(i);
-                const iz = siAttr.getZ(i);
-                const iw = siAttr.getW(i);
-                if (ix === wristIdx || (twist2Idx >= 0 && ix === twist2Idx)) siAttr.setX(i, itemIdx);
-                if (iy === wristIdx || (twist2Idx >= 0 && iy === twist2Idx)) siAttr.setY(i, itemIdx);
-                if (iz === wristIdx || (twist2Idx >= 0 && iz === twist2Idx)) siAttr.setZ(i, itemIdx);
-                if (iw === wristIdx || (twist2Idx >= 0 && iw === twist2Idx)) siAttr.setW(i, itemIdx);
-              }
-              siAttr.needsUpdate = true;
-            }
-          }
-        });
-        rightHandScaleBones.push(rItemBone);
+      // Right-hand phone-gripping finger curls (-Rz closes right fingers around palm -Y)
+      const gripSpecs: Array<[string, number, number, number]> = [
+        ['indexfinger1r', 0, 0.04, -0.44],
+        ['indexfinger2r', 0, 0, -0.62],
+        ['indexfinger3r', 0, 0, -0.48],
+        ['middlefinger1r', 0, 0.02, -0.48],
+        ['middlefinger2r', 0, 0, -0.68],
+        ['middlefinger3r', 0, 0, -0.52],
+        ['ringfinger1r', 0, -0.02, -0.50],
+        ['ringfinger2r', 0, 0, -0.70],
+        ['ringfinger3r', 0, 0, -0.54],
+        ['littlefinger1r', 0, -0.05, -0.52],
+        ['littlefinger2r', 0, 0, -0.68],
+        ['littlefinger3r', 0, 0, -0.50],
+        ['thumb1r', 0.12, -0.42, -0.24],
+        ['thumb2r', 0.08, -0.32, -0.20],
+        ['thumb3r', 0.04, -0.18, -0.14],
+      ];
+      const fingers: FingerGripSpec[] = [];
+      const tmpEuler = new THREE.Euler();
+      for (const [key, rx, ry, rz] of gripSpecs) {
+        const fb = rightBonesByName.get(key);
+        if (fb) {
+          tmpEuler.set(rx, ry, rz, 'XYZ');
+          fingers.push({
+            bone: fb,
+            savedQ: new THREE.Quaternion(),
+            gripQ: new THREE.Quaternion().setFromEuler(tmpEuler),
+          });
+        }
       }
 
+      const sleeveBones = ['sleevebra31', 'sleevebra32', 'sleevebra41', 'sleevebra42']
+        .map((k) => rightBonesByName.get(k))
+        .filter((b): b is THREE.Bone => !!b);
+
       phoneArmRig = {
-        rightArm,
-        rightElbow,
-        rightWrist,
-        rightHandScaleBones,
-        armIdleQ: new THREE.Quaternion(-0.536, 0.015, -0.0005, 0.844).normalize(),
-        elbowIdleQ: new THREE.Quaternion(0.0875, -0.152, 0.0585, 0.983).normalize(),
+        rightShoulder,
+        rightArm: rArmBone,
+        rightElbow: rElbowBone,
+        rightWrist: rWristBone,
+        fingers,
+        sleeveBones,
+        savedShoulderQ: new THREE.Quaternion(),
         savedArmQ: new THREE.Quaternion(),
         savedElbowQ: new THREE.Quaternion(),
+        savedWristQ: new THREE.Quaternion(),
+        savedSleeveQs: sleeveBones.map(() => new THREE.Quaternion()),
+        shoulderTargetQ: new THREE.Quaternion().setFromEuler(new THREE.Euler(0.08, 0.16, 0.06, 'XYZ')),
         isPosedForMirror: false,
       };
     }
@@ -517,6 +505,23 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
       const n2 = neck2 as THREE.Bone | null;
       const n1 = neck1 as THREE.Bone | null;
       const hb = headBone as THREE.Bone | null;
+      const rawJoints: Array<[THREE.Bone | null, number, number, number]> = n2
+        ? [
+            [ch, 0.11, 0.16, 0.15],
+            [n2, 0.22, 0.24, 0.22],
+            [n1, 0.24, 0.24, 0.23],
+            [hb, 0.43, 0.36, 0.40],
+          ]
+        : [
+            [ch, 0.14, 0.18, 0.16],
+            [n1, 0.38, 0.38, 0.36],
+            [hb, 0.48, 0.44, 0.48],
+          ];
+      const joints: Array<[THREE.Bone, number, number, number]> = [];
+      for (let i = 0; i < rawJoints.length; i++) {
+        const [b, pw, yw, rw] = rawJoints[i];
+        if (b) joints.push([b, pw, yw, rw]);
+      }
       headRig = {
         chest: ch,
         neck2: n2,
@@ -528,6 +533,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         neck2RestQ: n2 ? n2.quaternion.clone() : new THREE.Quaternion(),
         neck1RestQ: n1 ? n1.quaternion.clone() : new THREE.Quaternion(),
         headRestQ: hb ? hb.quaternion.clone() : new THREE.Quaternion(),
+        joints,
       };
     }
 
@@ -619,15 +625,13 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     }
   }
 
-  function applyWorldAxisBoneRotation(
+  function applyWorldAxisBoneRotationFast(
     bone: THREE.Object3D,
     worldAxis: THREE.Vector3,
     angle: number,
   ) {
-    if (Math.abs(angle) < 1e-5 || !bone.parent) return;
-    bone.parent.updateMatrixWorld(true);
-    bone.parent.getWorldQuaternion(_qParent);
-    _vAxis.copy(worldAxis).applyQuaternion(_qParent.invert()).normalize();
+    if (Math.abs(angle) < 1e-5) return;
+    _vAxis.copy(worldAxis).applyQuaternion(_qParent).normalize();
     _qDelta.setFromAxisAngle(_vAxis, angle);
     bone.quaternion.premultiply(_qDelta);
   }
@@ -678,20 +682,16 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     const rollAxisW = _vFwd.set(0, 0, 1).applyQuaternion(bodyQ);
     rollAxisW.applyAxisAngle(yawAxisW, totalYaw * 0.65);
 
-    const joints: Array<[THREE.Bone | null, number, number, number]> = [
-      [headRig.chest, 0.11, 0.16, 0.15],
-      [headRig.neck2, 0.22, 0.24, 0.22],
-      [headRig.neck1, 0.24, 0.24, 0.23],
-      [headRig.head, 0.43, 0.36, 0.40],
-    ];
-
+    const joints = headRig.joints;
     for (let i = 0; i < joints.length; i++) {
       const [bone, pw, yw, rw] = joints[i];
-      if (!bone) continue;
-      applyWorldAxisBoneRotation(bone, yawAxisW, totalYaw * yw);
-      applyWorldAxisBoneRotation(bone, pitchAxisW, -totalPitch * pw);
-      applyWorldAxisBoneRotation(bone, rollAxisW, totalRoll * rw);
-      bone.updateMatrixWorld(true);
+      if (!bone.parent) continue;
+      bone.parent.getWorldQuaternion(_qParent);
+      _qParent.invert();
+      applyWorldAxisBoneRotationFast(bone, yawAxisW, totalYaw * yw);
+      applyWorldAxisBoneRotationFast(bone, pitchAxisW, -totalPitch * pw);
+      applyWorldAxisBoneRotationFast(bone, rollAxisW, totalRoll * rw);
+      updateBoneMatrixFast(bone);
     }
   }
 
@@ -841,194 +841,610 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     }
   }
 
-  // Procedural 3D eyelid/eyelash blink controller (animates Head.002 + shared outline geometry)
-  interface BlinkVert {
-    idx: number;
-    dx: number;
-    dy: number;
+  // Morph-target eyelid blink controller (drives VRM Eyes_Blink blendshape)
+  interface BlinkTarget {
+    mesh: THREE.SkinnedMesh;
+    index: number;
   }
-  let blinkGeo: THREE.BufferGeometry | null = null;
-  let blinkBasePos: Float32Array | null = null;
-  let blinkVerts: BlinkVert[] = [];
-  let blinkLastApplied = -1;
-  let blinkState: 'open' | 'closing' | 'hold' | 'opening' = 'open';
-  let blinkTimer = 1.6; // First natural blink shortly after entering explore
-  let blinkPhaseT = 0;
-  let blinkDoublePending = false;
-
-  function initHeadBlinkRig(headMesh: THREE.Mesh) {
-    const geo = headMesh.geometry;
-    const posAttr = geo.attributes.position as THREE.BufferAttribute | undefined;
-    const uvAttr = geo.attributes.uv as THREE.BufferAttribute | undefined;
-    if (!posAttr || !uvAttr) return;
-
-    const count = posAttr.count;
-    const basePos = new Float32Array(posAttr.array.length);
-    basePos.set(posAttr.array as Float32Array);
-
-    const verts: BlinkVert[] = [];
-    const yClosed = 1.5795;
-
-    for (let i = 0; i < count; i++) {
-      const y = basePos[i * 3 + 1];
-      const u = uvAttr.getX(i);
-      const v = uvAttr.getY(i);
-
-      // 1. Upper Eyelashes (bot-right UV island, y <= 1.622 separates lashes cleanly from brows)
-      if (u > 0.52 && v > 0.84 && y <= 1.622) {
-        const closedY = yClosed + (y - yClosed) * 0.12;
-        verts.push({
-          idx: i,
-          dx: -0.0018,
-          dy: closedY - y,
-        });
-        continue;
-      }
-
-      // 2. Eyebrows (bot-right UV island, y > 1.622): subtle expressive dip on blink
-      if (u > 0.52 && v > 0.84 && y > 1.622) {
-        verts.push({
-          idx: i,
-          dx: 0,
-          dy: -0.0014,
-        });
-        continue;
-      }
-
-      // 3. Upper Eyelid Skin (left & right eye socket regions on Face.001)
-      const inLeftEye = u > 0.295 && u < 0.445 && v > 0.31 && v < 0.435;
-      const inRightEye = u > 0.555 && u < 0.705 && v > 0.31 && v < 0.435;
-      if ((inLeftEye || inRightEye) && y > 1.581 && y < 1.630) {
-        const uCenter = inLeftEye ? 0.37 : 0.63;
-        const uNorm = Math.min(1.0, Math.abs(u - uCenter) / 0.072);
-        const horizWeight = Math.cos(uNorm * Math.PI * 0.5);
-        // Taper smoothly toward upper brow ridge (1.630) and lower lid (1.581)
-        const topFade = y > 1.616 ? Math.max(0, 1.0 - (y - 1.616) / 0.014) : 1.0;
-        const botFade = Math.min(1.0, (y - 1.581) / 0.008);
-        const w = horizWeight * topFade * botFade;
-        if (w > 0.01) {
-          verts.push({
-            idx: i,
-            dx: -0.0022 * w,
-            dy: (yClosed - y) * w,
-          });
-        }
-        continue;
-      }
-
-      // 4. Iris & Sclera: gently tuck inward (+X) during blink to guarantee zero poke-through
-      const isIris = u < 0.17 && v < 0.18 && y < 1.63;
-      const isSclera = u > 0.84 && v > 0.50 && v < 0.68;
-      if (isIris || isSclera) {
-        verts.push({
-          idx: i,
-          dx: 0.0048,
-          dy: (1.592 - y) * 0.18,
-        });
-      }
-    }
-
-    blinkGeo = geo;
-    blinkBasePos = basePos;
-    blinkVerts = verts;
-    blinkLastApplied = -1;
-  }
-
-  function applyBlinkAmount(amount: number) {
-    if (!blinkGeo || !blinkBasePos || blinkVerts.length === 0) return;
-    if (Math.abs(amount - blinkLastApplied) < 0.001) return;
-    blinkLastApplied = amount;
-
-    const posAttr = blinkGeo.attributes.position as THREE.BufferAttribute;
-    const arr = posAttr.array as Float32Array;
-    for (let i = 0; i < blinkVerts.length; i++) {
-      const bv = blinkVerts[i];
-      const o = bv.idx * 3;
-      arr[o] = blinkBasePos[o] + bv.dx * amount;
-      arr[o + 1] = blinkBasePos[o + 1] + bv.dy * amount;
-    }
-    posAttr.needsUpdate = true;
-  }
+  const blinkTargets: BlinkTarget[] = [];
+  let blinkCooldown = 2.6;
+  let blinkTimer = -1;
+  let blinkDoubleQueued = false;
 
   function updateBlink(step: number) {
-    if (!blinkGeo) return;
-    let amt = 0;
-    if (blinkState === 'open') {
-      blinkTimer -= step;
-      if (blinkTimer <= 0) {
-        blinkState = 'closing';
-        blinkPhaseT = 0;
-      }
-    } else if (blinkState === 'closing') {
-      blinkPhaseT += step / 0.068;
-      if (blinkPhaseT >= 1.0) {
-        amt = 1.0;
-        blinkState = 'hold';
-        blinkPhaseT = 0;
-      } else {
-        // Fast organic close
-        amt = blinkPhaseT * blinkPhaseT * (3.0 - 2.0 * blinkPhaseT);
-      }
-    } else if (blinkState === 'hold') {
-      amt = 1.0;
-      blinkPhaseT += step / 0.036;
-      if (blinkPhaseT >= 1.0) {
-        blinkState = 'opening';
-        blinkPhaseT = 0;
-      }
-    } else if (blinkState === 'opening') {
-      blinkPhaseT += step / 0.115;
-      if (blinkPhaseT >= 1.0) {
-        amt = 0.0;
-        blinkState = 'open';
-        if (blinkDoublePending) {
-          blinkDoublePending = false;
-          blinkTimer = 0.14;
+    if (blinkTargets.length === 0) return;
+    let blinkWeight = 0;
+    if (blinkTimer >= 0) {
+      blinkTimer += step;
+      const dur = 0.165;
+      if (blinkTimer >= dur) {
+        blinkTimer = -1;
+        if (blinkDoubleQueued) {
+          blinkDoubleQueued = false;
+          blinkCooldown = 0.11;
         } else {
-          blinkDoublePending = Math.random() < 0.22;
-          blinkTimer = 2.4 + Math.random() * 3.1;
+          blinkCooldown = 2.6 + Math.random() * 2.8;
         }
       } else {
-        const k = 1.0 - blinkPhaseT;
-        amt = k * k * (3.0 - 2.0 * k);
+        const u = blinkTimer / dur;
+        // Fast close (0..0.4), brief hold, soft open (0.4..1.0)
+        blinkWeight = u < 0.4 ? Math.sin((u / 0.4) * Math.PI * 0.5) : Math.cos(((u - 0.4) / 0.6) * Math.PI * 0.5);
+      }
+    } else {
+      blinkCooldown -= step;
+      if (blinkCooldown <= 0) {
+        blinkTimer = 0;
+        blinkDoubleQueued = Math.random() < 0.22;
       }
     }
-    applyBlinkAmount(amt);
+    for (let i = 0; i < blinkTargets.length; i++) {
+      const bt = blinkTargets[i];
+      if (bt.mesh.morphTargetInfluences) {
+        bt.mesh.morphTargetInfluences[bt.index] = blinkWeight;
+      }
+    }
+  }
+
+  interface RaidenLocomotionRig {
+    hips: THREE.Bone;
+    hipsRestY: number;
+    spine: THREE.Bone | null;
+    chest: THREE.Bone | null;
+    leftShoulder: THREE.Bone | null;
+    rightShoulder: THREE.Bone | null;
+    leftLeg: THREE.Bone | null;
+    leftKnee: THREE.Bone | null;
+    leftAnkle: THREE.Bone | null;
+    rightLeg: THREE.Bone | null;
+    rightKnee: THREE.Bone | null;
+    rightAnkle: THREE.Bone | null;
+    leftArm: THREE.Bone | null;
+    leftElbow: THREE.Bone | null;
+    leftWrist: THREE.Bone | null;
+    rightArm: THREE.Bone | null;
+    rightElbow: THREE.Bone | null;
+    rightWrist: THREE.Bone | null;
+    // Gravity-draped cloth & braid bone pairs [bone, childBone]
+    sleeveR1: [THREE.Bone, THREE.Bone] | null;
+    sleeveR1Mid: [THREE.Bone, THREE.Bone] | null;
+    sleeveR2: [THREE.Bone, THREE.Bone] | null;
+    sleeveR2Mid: [THREE.Bone, THREE.Bone] | null;
+    sleeveL: [THREE.Bone, THREE.Bone] | null;
+    sleeveLMid: [THREE.Bone, THREE.Bone] | null;
+    braidChain: Array<[THREE.Bone, THREE.Bone]>;
+    // Front/side/back kimono skirt hems
+    hemFL: THREE.Bone | null;
+    hemFR: THREE.Bone | null;
+    skirtSL: THREE.Bone | null;
+    skirtSR: THREE.Bone | null;
+    hemBL: THREE.Bone[];
+    hemBR: THREE.Bone[];
+    bowBack: THREE.Bone | null;
+  }
+  let raidenLocoRig: RaidenLocomotionRig | null = null;
+  let idleTimeAcc = 0;
+
+  function applyRelaxedVrmFingers(byName: Map<string, THREE.Bone>) {
+    const fingerCurles: Array<[string, number, number]> = [
+      ['indexfinger1', 0.22, 0],
+      ['indexfinger2', 0.28, 0],
+      ['indexfinger3', 0.18, 0],
+      ['middlefinger1', 0.26, 0],
+      ['middlefinger2', 0.32, 0],
+      ['middlefinger3', 0.20, 0],
+      ['ringfinger1', 0.30, 0],
+      ['ringfinger2', 0.36, 0],
+      ['ringfinger3', 0.22, 0],
+      ['littlefinger1', 0.34, 0],
+      ['littlefinger2', 0.40, 0],
+      ['littlefinger3', 0.24, 0],
+      ['thumb1', 0.12, 0.24],
+      ['thumb2', 0.08, 0.18],
+      ['thumb3', 0.06, 0.10],
+    ];
+    for (const [base, zCurl, yCurl] of fingerCurles) {
+      const bl = byName.get(`${base}l`);
+      if (bl) bl.rotation.set(0, yCurl, zCurl);
+      const br = byName.get(`${base}r`);
+      if (br) br.rotation.set(0, -yCurl, -zCurl);
+    }
+  }
+
+  function bindRaidenEmbeddedRig(bRoot: THREE.Object3D) {
+    const byName = new Map<string, THREE.Bone>();
+    bRoot.traverse((o) => {
+      if ((o as THREE.Bone).isBone) {
+        const b = o as THREE.Bone;
+        byName.set(b.name.toLowerCase().replace(/[\s_.+]+/g, ''), b);
+      }
+    });
+    const hips = byName.get('hips');
+    if (!hips) return;
+
+    applyRelaxedVrmFingers(byName);
+
+    const pair = (aKey: string, bKey: string): [THREE.Bone, THREE.Bone] | null => {
+      const a = byName.get(aKey);
+      const b = byName.get(bKey);
+      return a && b ? [a, b] : null;
+    };
+
+    const braidChain: Array<[THREE.Bone, THREE.Bone]> = [];
+    const braidKeys = [
+      ['hairblb01', 'hairblb02'],
+      ['hairblb02', 'hairblb03'],
+      ['hairblb03', 'hairblb04'],
+      ['hairblb04', 'hairblb05'],
+      ['hairblb05', 'hairblb06'],
+    ];
+    for (const [a, b] of braidKeys) {
+      const p = pair(a, b);
+      if (p) braidChain.push(p);
+    }
+
+    const hemBL = ['hemblc11', 'hemblc12', 'hemblc13', 'hemblc14']
+      .map((k) => byName.get(k))
+      .filter((b): b is THREE.Bone => !!b);
+    const hemBR = ['hembrc11', 'hembrc12', 'hembrc13', 'hembrc14']
+      .map((k) => byName.get(k))
+      .filter((b): b is THREE.Bone => !!b);
+
+    raidenLocoRig = {
+      hips,
+      hipsRestY: hips.position.y,
+      spine: byName.get('spine') ?? null,
+      chest: byName.get('chest') ?? null,
+      leftShoulder: byName.get('leftshoulder') ?? null,
+      rightShoulder: byName.get('rightshoulder') ?? null,
+      leftLeg: byName.get('leftleg') ?? null,
+      leftKnee: byName.get('leftknee') ?? null,
+      leftAnkle: byName.get('leftankle') ?? null,
+      rightLeg: byName.get('rightleg') ?? null,
+      rightKnee: byName.get('rightknee') ?? null,
+      rightAnkle: byName.get('rightankle') ?? null,
+      leftArm: byName.get('leftarm') ?? null,
+      leftElbow: byName.get('leftelbow') ?? null,
+      leftWrist: byName.get('leftwrist') ?? null,
+      rightArm: byName.get('rightarm') ?? null,
+      rightElbow: byName.get('rightelbow') ?? null,
+      rightWrist: byName.get('rightwrist') ?? null,
+      sleeveR1: pair('sleevebra31', 'sleevebra32'),
+      sleeveR1Mid: pair('sleevebra32', 'sleevebra33'),
+      sleeveR2: pair('sleevebra41', 'sleevebra42'),
+      sleeveR2Mid: pair('sleevebra42', 'sleevebra43'),
+      sleeveL: pair('sleevesla21', 'sleevebla21'),
+      sleeveLMid: pair('sleevebla21', 'sleevebla22'),
+      braidChain,
+      hemFL: byName.get('hemflc01') ?? null,
+      hemFR: byName.get('hemfrc01') ?? null,
+      skirtSL: byName.get('skirtsla01') ?? null,
+      skirtSR: byName.get('skirtsra01') ?? null,
+      hemBL,
+      hemBR,
+      bowBack: byName.get('bowknotbcba01') ?? null,
+    };
+  }
+
+  function createRaidenAnimeCelMaterial(
+    map: THREE.Texture | null,
+    profile: 'face' | 'hair' | 'gold' | 'kimono',
+  ): THREE.MeshLambertMaterial {
+    const mat = new THREE.MeshLambertMaterial({
+      map,
+      color: linearHex(0xffffff),
+      side: THREE.DoubleSide,
+    });
+
+    // Strictly energy-conserving anime cel shading scaled by real room lighting (never self-illuminates or glows)
+    const cfg =
+      profile === 'face'
+        ? {
+            shadowTint: 'vec3(0.86, 0.80, 0.85)',
+            litTint: 'vec3(1.00, 0.99, 0.98)',
+            rampLo: '-0.25',
+            rampHi: '0.45',
+            rimCol: 'vec3(0.95, 0.90, 0.93)',
+            rimStrength: '0.0',
+            specPow: '16.0',
+            specStrength: '0.0',
+          }
+        : profile === 'hair'
+          ? {
+              shadowTint: 'vec3(0.70, 0.64, 0.80)',
+              litTint: 'vec3(1.02, 1.00, 1.03)',
+              rampLo: '-0.14',
+              rampHi: '0.32',
+              rimCol: 'vec3(0.88, 0.80, 0.96)',
+              rimStrength: '0.07',
+              specPow: '26.0',
+              specStrength: '0.09',
+            }
+          : profile === 'gold'
+            ? {
+                shadowTint: 'vec3(0.72, 0.64, 0.56)',
+                litTint: 'vec3(1.04, 1.01, 0.94)',
+                rampLo: '-0.18',
+                rampHi: '0.28',
+                rimCol: 'vec3(0.96, 0.90, 0.78)',
+                rimStrength: '0.08',
+                specPow: '28.0',
+                specStrength: '0.14',
+              }
+            : {
+                shadowTint: 'vec3(0.72, 0.67, 0.80)',
+                litTint: 'vec3(1.01, 1.00, 1.01)',
+                rampLo: '-0.15',
+                rampHi: '0.34',
+                rimCol: 'vec3(0.92, 0.86, 0.98)',
+                rimStrength: '0.05',
+                specPow: '20.0',
+                specStrength: '0.05',
+              };
+
+    mat.customProgramCacheKey = () => `raiden_anime_cel_${profile}_v2`;
+    mat.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <opaque_fragment>',
+        `{
+          vec3 N = normalize( normal );
+          vec3 V = normalize( vViewPosition );
+          vec3 L = normalize( vec3( 0.42, 0.72, 0.55 ) );
+          float cel = smoothstep( ${cfg.rampLo}, ${cfg.rampHi}, dot( N, L ) );
+          vec3 celMul = mix( ${cfg.shadowTint}, ${cfg.litTint}, cel );
+
+          // Anchor cel contrast, specular, and rim directly to real bedroom illumination so she never glows
+          vec3 baseLit = outgoingLight;
+          float roomLum = dot( baseLit, vec3( 0.299, 0.587, 0.114 ) );
+
+          vec3 H = normalize( L + V );
+          float spec = pow( max( 0.0, dot( N, H ) ), ${cfg.specPow} ) * ${cfg.specStrength} * cel * roomLum;
+
+          float fres = pow( clamp( 1.0 - max( 0.0, dot( N, V ) ), 0.0, 1.0 ), 3.4 );
+          vec3 rim = ${cfg.rimCol} * ( fres * ${cfg.rimStrength} * roomLum );
+
+          outgoingLight = mix( baseLit, baseLit * celMul, 0.62 ) + rim + vec3( spec );
+        }
+        #include <opaque_fragment>`,
+      );
+    };
+    return mat;
+  }
+
+  function updateRaidenLocomotion(
+    step: number,
+    bobPhase: number,
+    bobAmp: number,
+    dirSign: number,
+    yawVel: number,
+    normRight: number,
+  ) {
+    if (!raidenLocoRig) return;
+    idleTimeAcc += step;
+
+    const breathe = Math.sin(idleTimeAcc * 2.05);
+    const stride = Math.sin(bobPhase) * dirSign;
+    const strideCos = Math.cos(bobPhase);
+
+    // Note: VRM 0.0 local space has Front = -Z, Left = -X, Right = +X (bRoot is rotated Y=PI to face +Z).
+    // With default Euler 'XYZ' (R = Rx * Ry * Rz):
+    //   +Rx swings a downward limb FORWARD (-Z), -Rx swings it BACKWARD (+Z).
+    //   +Rz lowers Left arm (-X -> -Y), -Rz lowers Right arm (+X -> -Y).
+
+    // Subtle idle breathing + natural pelvis sway and torso counter-rotation
+    raidenLocoRig.hips.position.y =
+      raidenLocoRig.hipsRestY + Math.abs(strideCos) * 0.011 * bobAmp;
+    raidenLocoRig.hips.rotation.set(
+      -0.014 * bobAmp,
+      stride * 0.045 * bobAmp,
+      -strideCos * 0.018 * bobAmp + normRight * 0.022 * bobAmp,
+    );
+    if (raidenLocoRig.spine) {
+      raidenLocoRig.spine.rotation.set(
+        -breathe * 0.008 * (1 - 0.5 * bobAmp) - 0.012 * bobAmp,
+        -stride * 0.03 * bobAmp,
+        strideCos * 0.01 * bobAmp,
+      );
+    }
+    if (raidenLocoRig.chest) {
+      raidenLocoRig.chest.rotation.set(
+        -breathe * 0.011 * (1 - 0.5 * bobAmp) - 0.015 * bobAmp,
+        -stride * 0.038 * bobAmp,
+        strideCos * 0.012 * bobAmp,
+      );
+      if (headRig) {
+        headRig.savedChestQ.copy(raidenLocoRig.chest.quaternion);
+        headRig.hasSavedChestQ = true;
+      }
+    }
+
+    // Symmetrical walking leg, knee, and ankle gait cycle (+Rx = swing forward, -Rx knee = bend back)
+    const legSwing = 0.34 * bobAmp;
+    const strafeRoll = -normRight * 0.05 * bobAmp;
+    const lLegPitch = stride * legSwing;
+    const rLegPitch = -stride * legSwing;
+    if (raidenLocoRig.leftLeg) {
+      raidenLocoRig.leftLeg.rotation.set(lLegPitch, 0, strafeRoll);
+    }
+    if (raidenLocoRig.rightLeg) {
+      raidenLocoRig.rightLeg.rotation.set(rLegPitch, 0, strafeRoll);
+    }
+
+    const lKneeBend = Math.max(0, -Math.sin(bobPhase - 0.55)) * 0.44 * bobAmp;
+    const rKneeBend = Math.max(0, Math.sin(bobPhase - 0.55)) * 0.44 * bobAmp;
+    if (raidenLocoRig.leftKnee) raidenLocoRig.leftKnee.rotation.set(-lKneeBend, 0, 0);
+    if (raidenLocoRig.rightKnee) raidenLocoRig.rightKnee.rotation.set(-rKneeBend, 0, 0);
+
+    const lAnkleFlex = (stride * 0.12 - Math.max(0, -Math.sin(bobPhase - 0.85)) * 0.15) * bobAmp;
+    const rAnkleFlex = (-stride * 0.12 - Math.max(0, Math.sin(bobPhase - 0.85)) * 0.15) * bobAmp;
+    if (raidenLocoRig.leftAnkle) raidenLocoRig.leftAnkle.rotation.set(lAnkleFlex, 0, 0);
+    if (raidenLocoRig.rightAnkle) raidenLocoRig.rightAnkle.rotation.set(rAnkleFlex, 0, 0);
+
+    // Convert VRM T-pose arms smoothly to natural relaxed idle + symmetrical walking counter-swing
+    const armSway = Math.min(0.045, Math.abs(yawVel) * 0.012);
+    const armDrop = 1.12; // lowers horizontal T-pose arms gracefully down to her sides
+    if (raidenLocoRig.leftShoulder) {
+      raidenLocoRig.leftShoulder.rotation.set(0, 0, 0.08 + breathe * 0.008);
+    }
+    if (raidenLocoRig.rightShoulder) {
+      raidenLocoRig.rightShoulder.rotation.set(0, 0, -0.08 - breathe * 0.008);
+    }
+
+    const lArmPitch = 0.04 + breathe * 0.01 - stride * 0.22 * bobAmp;
+    const rArmPitch = 0.04 + breathe * 0.01 + stride * 0.22 * bobAmp;
+    if (raidenLocoRig.leftArm) {
+      raidenLocoRig.leftArm.rotation.set(
+        lArmPitch,
+        0,
+        armDrop - 0.02 * bobAmp - armSway,
+      );
+    }
+    if (raidenLocoRig.leftElbow) {
+      raidenLocoRig.leftElbow.rotation.set(
+        0.04,
+        -0.16 - Math.max(0, -stride) * 0.16 * bobAmp,
+        0.08,
+      );
+    }
+    if (raidenLocoRig.leftWrist) {
+      raidenLocoRig.leftWrist.rotation.set(0, -breathe * 0.02, -0.05 + stride * 0.04 * bobAmp);
+    }
+
+    if (raidenLocoRig.rightArm) {
+      raidenLocoRig.rightArm.rotation.set(
+        rArmPitch,
+        0,
+        -armDrop + 0.02 * bobAmp + armSway,
+      );
+    }
+    if (raidenLocoRig.rightElbow) {
+      raidenLocoRig.rightElbow.rotation.set(
+        0.04,
+        0.16 + Math.max(0, stride) * 0.16 * bobAmp,
+        -0.08,
+      );
+    }
+    if (raidenLocoRig.rightWrist) {
+      raidenLocoRig.rightWrist.rotation.set(0, breathe * 0.02, 0.05 - stride * 0.04 * bobAmp);
+    }
+
+    // Soft kimono front, side, and back skirt hem motion (prevents thigh clipping!)
+    const turnSway = Math.max(-0.2, Math.min(0.2, -yawVel * 0.04));
+    if (raidenLocoRig.hemFL) {
+      raidenLocoRig.hemFL.rotation.set(
+        0.04 + Math.max(0, lLegPitch) * 1.1 + 0.03 * bobAmp,
+        0,
+        -turnSway * 0.25,
+      );
+    }
+    if (raidenLocoRig.hemFR) {
+      raidenLocoRig.hemFR.rotation.set(
+        0.04 + Math.max(0, rLegPitch) * 1.1 + 0.03 * bobAmp,
+        0,
+        -turnSway * 0.25,
+      );
+    }
+    if (raidenLocoRig.skirtSL) {
+      raidenLocoRig.skirtSL.rotation.set(0, 0, -0.04 - Math.abs(stride) * 0.06 * bobAmp);
+    }
+    if (raidenLocoRig.skirtSR) {
+      raidenLocoRig.skirtSR.rotation.set(0, 0, 0.04 + Math.abs(stride) * 0.06 * bobAmp);
+    }
+    const backLift = Math.abs(stride) * 0.1 + 0.04 * bobAmp;
+    const backRipple = Math.sin(bobPhase * 2.0) * 0.035 * bobAmp;
+    for (let idx = 0; idx < raidenLocoRig.hemBL.length; idx++) {
+      const k = idx === 0 ? 1.0 : 0.45;
+      raidenLocoRig.hemBL[idx].rotation.set(
+        (-backLift - backRipple) * k,
+        turnSway * 0.22 * k,
+        -turnSway * 0.18 * k,
+      );
+    }
+    for (let idx = 0; idx < raidenLocoRig.hemBR.length; idx++) {
+      const k = idx === 0 ? 1.0 : 0.45;
+      raidenLocoRig.hemBR[idx].rotation.set(
+        (-backLift + backRipple) * k,
+        turnSway * 0.22 * k,
+        -turnSway * 0.18 * k,
+      );
+    }
+    if (raidenLocoRig.bowBack) {
+      raidenLocoRig.bowBack.rotation.set(backRipple * 0.4, turnSway * 0.18, 0);
+    }
+
+    // Gravity-draped silk kimono sleeves & long Electro braid in character space (+Z = forward, +X = left, -Y = down)
+    mitaBodyGroup.updateMatrixWorld(true);
+    const sleeveSwayX = turnSway * 0.45;
+    const sleeveLagZ = -0.26 - 0.1 * bobAmp;
+    const aimGravityChain = (
+      seg1: [THREE.Bone, THREE.Bone] | null,
+      seg2: [THREE.Bone, THREE.Bone] | null,
+      dx: number,
+      dy: number,
+      dz: number,
+    ) => {
+      if (seg1) {
+        seg1[0].quaternion.identity();
+        aimBoneDirBlended(seg1[0], seg1[1], dx, dy, dz, 1.0);
+      }
+      if (seg2) {
+        seg2[0].quaternion.identity();
+        aimBoneDirBlended(seg2[0], seg2[1], dx * 0.7, -0.96, dz * 0.85, 0.85);
+      }
+    };
+    aimGravityChain(
+      raidenLocoRig.sleeveR1,
+      raidenLocoRig.sleeveR1Mid,
+      -0.16 + sleeveSwayX,
+      -0.93,
+      sleeveLagZ - stride * 0.14 * bobAmp,
+    );
+    aimGravityChain(
+      raidenLocoRig.sleeveR2,
+      raidenLocoRig.sleeveR2Mid,
+      -0.16 + sleeveSwayX,
+      -0.93,
+      sleeveLagZ - stride * 0.14 * bobAmp,
+    );
+    aimGravityChain(
+      raidenLocoRig.sleeveL,
+      raidenLocoRig.sleeveLMid,
+      0.14 + sleeveSwayX,
+      -0.94,
+      sleeveLagZ + stride * 0.12 * bobAmp,
+    );
+  }
+
+  const BRAID_TURN_MUL = [0.18, 0.34, 0.52, 0.72, 0.9];
+  const BRAID_BASE_Y = [-0.94, -0.91, -0.78, -0.48, -0.22];
+  const BRAID_BASE_Z = [-0.34, -0.41, -0.62, -0.87, -0.97];
+  const BRAID_PHASE_OFF = [0, 0, 0, -0.6, -1.2];
+  const BRAID_SWAY_AMP = [0, 0, 0.06, 0.09, 0.12];
+
+  function updateRaidenBraidGravity(bobPhase: number, bobAmp: number, yawVel: number) {
+    if (!raidenLocoRig || raidenLocoRig.braidChain.length === 0) return;
+    const turnSway = Math.max(-0.2, Math.min(0.2, -yawVel * 0.04));
+    const count = Math.min(raidenLocoRig.braidChain.length, 5);
+    for (let i = 0; i < count; i++) {
+      const [b, bChild] = raidenLocoRig.braidChain[i];
+      const swayAmp = BRAID_SWAY_AMP[i];
+      const tx =
+        turnSway * BRAID_TURN_MUL[i] +
+        (swayAmp > 0 ? Math.sin(bobPhase + BRAID_PHASE_OFF[i]) * swayAmp * bobAmp : 0);
+      b.quaternion.identity();
+      aimBoneDirBlended(b, bChild, tx, BRAID_BASE_Y[i], BRAID_BASE_Z[i], 1.0);
+    }
   }
 
   const bodyLoader = new GLTFLoader();
   bodyLoader.load(
-    '/assets/mita_rigged_pov.glb',
+    '/assets/raiden_shogun_smol.glb',
     (bgltf) => {
       if (disposed) return;
       const bRoot = bgltf.scene;
-      const bodyMeshes: THREE.Mesh[] = [];
+
+      // VRM 0.0 faces -Z; rotate Y by PI so she faces +Z in mitaBodyGroup space.
+      // Keep adorable Smol proportions (~1.36m tall) and ground shoe soles (minY = 0.027) flush to floor.
+      const smolScale = 1.12;
+      bRoot.rotation.y = Math.PI;
+      bRoot.scale.setScalar(smolScale);
+      bRoot.position.y = -0.027 * smolScale;
+      bRoot.updateMatrixWorld(true);
+
+      // Hide attached VRChat hand prop meshes (dango skewer / lollipop) so she walks empty-handed
       bRoot.traverse((o) => {
-        if ((o as THREE.Mesh).isMesh) bodyMeshes.push(o as THREE.Mesh);
+        const nm = (o.name || '').toLowerCase();
+        if (nm.includes('dango') || nm === 'body_2' || nm === 'loli') {
+          o.visible = false;
+        }
       });
 
-      bodyMeshes.forEach((obj) => {
+      // Bind locomotion rig directly to the VRM humanoid + cloth/braid skeleton
+      bindRaidenEmbeddedRig(bRoot);
+
+      const loadedMeshes: THREE.SkinnedMesh[] = [];
+      bRoot.traverse((o) => {
+        if ((o as THREE.SkinnedMesh).isSkinnedMesh && o.visible) {
+          // Skip descendants of hidden props (e.g. dango skewer under Left wrist)
+          let p: THREE.Object3D | null = o.parent;
+          let hiddenAncestor = false;
+          while (p) {
+            if (!p.visible) {
+              hiddenAncestor = true;
+              break;
+            }
+            p = p.parent;
+          }
+          if (!hiddenAncestor) {
+            loadedMeshes.push(o as THREE.SkinnedMesh);
+          }
+        }
+      });
+
+      blinkTargets.length = 0;
+
+      // Share cel & outline material instances across primitives with identical texture/profile
+      const celMatCache = new Map<string, THREE.MeshLambertMaterial>();
+      const outlineMatCache = new Map<string, THREE.MeshBasicMaterial>();
+      const getSharedOutlineMat = (thickness: number): THREE.MeshBasicMaterial => {
+        const key = thickness.toFixed(4);
+        let om = outlineMatCache.get(key);
+        if (!om) {
+          om = new THREE.MeshBasicMaterial({
+            color: new THREE.Color(0x261436),
+            side: THREE.BackSide,
+          });
+          om.customProgramCacheKey = () => `raiden_outline_${key}`;
+          om.onBeforeCompile = (shader) => {
+            shader.vertexShader = shader.vertexShader.replace(
+              '#include <begin_vertex>',
+              `#include <begin_vertex>
+              #ifdef USE_SKINNING
+                transformed += normalize(objectNormal) * ${key};
+              #else
+                transformed += normalize(normal) * ${key};
+              #endif`,
+            );
+          };
+          outlineMatCache.set(key, om);
+        }
+        return om;
+      };
+
+      loadedMeshes.forEach((obj) => {
         obj.castShadow = true;
         obj.receiveShadow = true;
         obj.frustumCulled = false;
 
-        const nLow = `${obj.name || ''} ${obj.parent?.name || ''}`.toLowerCase();
+        const origMats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        const firstMatName = ((origMats[0] as THREE.Material | undefined)?.name || '').toLowerCase();
+
+        // Compute exact primitive Y bounds (compacted per-primitive geometry)
+        obj.geometry.computeBoundingBox();
+        const bb = obj.geometry.boundingBox;
+        const minY = bb ? bb.min.y : 0;
+        const maxY = bb ? bb.max.y : 0;
+
+        const isTransparentOverlay = firstMatName === 'transparent';
+        const isFaceMesh = firstMatName === 'azuki_head' || isTransparentOverlay;
+        const isSkinBody = firstMatName === 'azuki_body';
+        const isHairMat = firstMatName === 'hair_diffuse';
         const isHeadPart =
-          nLow.includes('head') ||
-          nLow.includes('hair') ||
-          nLow.includes('attribute') ||
-          nLow.includes('tail');
-        if (isHeadPart) {
-          obj.layers.set(1);
-        } else {
-          obj.layers.set(0);
+          isFaceMesh ||
+          (isHairMat && maxY > 0.99) ||
+          (firstMatName === 'body_diffuse' && minY > 0.96);
+
+        obj.layers.set(isHeadPart ? 1 : 0);
+
+        // Register VRM Eyes_Blink morph target for natural periodic eye blinking
+        const blinkIdx =
+          obj.morphTargetDictionary?.['Eyes_Blink'] ??
+          (obj.morphTargetInfluences && obj.morphTargetInfluences.length > 0 && isFaceMesh ? 0 : -1);
+        if (blinkIdx >= 0 && obj.morphTargetInfluences) {
+          blinkTargets.push({ mesh: obj, index: blinkIdx });
         }
 
-        const origMats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        const isFaceMesh = nLow.includes('head') || nLow.includes('face');
-        if (isFaceMesh) {
-          initHeadBlinkRig(obj);
-        }
+        const profile: 'face' | 'hair' | 'gold' | 'kimono' =
+          isFaceMesh || isSkinBody ? 'face' : isHairMat ? 'hair' : 'kimono';
 
         const animeMats = origMats.map((mat) => {
           if (!mat) return mat;
@@ -1037,95 +1453,60 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
             std.map.colorSpace = THREE.SRGBColorSpace;
             std.map.anisotropy = Math.min(maxAniso, 8);
           }
-          return new THREE.MeshBasicMaterial({
-            map: std.map || null,
-            color: linearHex(0xf7efea),
-            side: THREE.DoubleSide,
-          });
+          const cacheKey = `${std.map?.uuid ?? 'none'}|${profile}|${isTransparentOverlay ? 't' : 'o'}`;
+          let celMat = celMatCache.get(cacheKey);
+          if (!celMat) {
+            celMat = createRaidenAnimeCelMaterial(std.map || null, profile);
+            if (isTransparentOverlay) {
+              // Soft translucent blush & upper-eyelid shading overlay over azuki_head
+              celMat.transparent = true;
+              celMat.depthWrite = false;
+              celMat.alphaTest = 0.01;
+              celMat.polygonOffset = true;
+              celMat.polygonOffsetFactor = -1;
+              celMat.polygonOffsetUnits = -1;
+            }
+            celMatCache.set(cacheKey, celMat);
+          }
+          return celMat;
         });
         obj.material = Array.isArray(obj.material) ? animeMats : animeMats[0];
 
-        // True 3D BackSide Inverted-Hull Anime Ink Outline (#3b1829)
-        const outlineMat = new THREE.MeshBasicMaterial({
-          color: new THREE.Color(0x3b1829),
-          side: THREE.BackSide,
-        });
-        const hullThickness = isFaceMesh ? 0.0015 : 0.0023;
-        outlineMat.onBeforeCompile = (shader) => {
-          shader.vertexShader = shader.vertexShader.replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>
-            #ifdef USE_SKINNING
-              transformed += normalize(objectNormal) * ${hullThickness.toFixed(4)};
-            #else
-              transformed += normalize(normal) * ${hullThickness.toFixed(4)};
-            #endif`,
-          );
-        };
-
-        let outlineMesh: THREE.Mesh;
-        if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
-          const skinned = obj as THREE.SkinnedMesh;
-          const sOutline = new THREE.SkinnedMesh(skinned.geometry, outlineMat);
-          sOutline.bind(skinned.skeleton, skinned.bindMatrix);
-          outlineMesh = sOutline;
-        } else {
-          outlineMesh = new THREE.Mesh(obj.geometry, outlineMat);
+        // Skip BackSide outline on translucent blush/eyelid overlay so alpha quads never turn black
+        if (isTransparentOverlay) {
+          obj.castShadow = false;
+          return;
         }
-        outlineMesh.name = `${obj.name}_outline`;
-        outlineMesh.frustumCulled = false;
-        outlineMesh.castShadow = false;
-        outlineMesh.receiveShadow = false;
-        outlineMesh.layers.mask = obj.layers.mask;
-        outlineMesh.position.copy(obj.position);
-        outlineMesh.quaternion.copy(obj.quaternion);
-        outlineMesh.scale.copy(obj.scale);
-        if (obj.parent) obj.parent.add(outlineMesh);
+
+        // True 3D BackSide Inverted-Hull Anime Ink Outline (#261436) bound to the exact VRM skeleton
+        const hullThickness = isFaceMesh ? 0.0012 : 0.0017;
+        const outlineMat = getSharedOutlineMat(hullThickness);
+
+        const sOutline = new THREE.SkinnedMesh(obj.geometry, outlineMat);
+        sOutline.bind(obj.skeleton, obj.bindMatrix);
+        if (obj.morphTargetInfluences) {
+          sOutline.morphTargetInfluences = obj.morphTargetInfluences;
+          sOutline.morphTargetDictionary = obj.morphTargetDictionary;
+        }
+        sOutline.name = `${obj.name}_outline`;
+        sOutline.frustumCulled = false;
+        sOutline.castShadow = false;
+        sOutline.receiveShadow = false;
+        sOutline.layers.mask = obj.layers.mask;
+        sOutline.position.copy(obj.position);
+        sOutline.quaternion.copy(obj.quaternion);
+        sOutline.scale.copy(obj.scale);
+        if (obj.parent) obj.parent.add(sOutline);
       });
 
-      // Initialize rigs in pure character-local space before attaching to mitaBodyGroup
+      // Initialize head look rig in character-local space before attaching to mitaBodyGroup
       initHeadAndSkirtRigs(bRoot);
       mitaRoot = bRoot;
       mitaBodyGroup.add(bRoot);
-
-      if (bgltf.animations && bgltf.animations.length > 0) {
-        mitaMixer = new THREE.AnimationMixer(bRoot);
-        for (let i = 0; i < bgltf.animations.length; i++) {
-          const clip = bgltf.animations[i];
-          // Strip broken half-authored skirt tracks and Right_item tracks so our solvers have clean authority
-          clip.tracks = clip.tracks.filter((tr) => {
-            const tn = tr.name.toLowerCase();
-            return !tn.includes('skirt') && !tn.includes('right_item') && !tn.includes('rightitem');
-          });
-          // Shift Blender Frame-1 start offset (t0 = 0.0333s) to t = 0.0s so loop wrap has zero dead-frame pause
-          let minTime = Infinity;
-          for (let t = 0; t < clip.tracks.length; t++) {
-            const times = clip.tracks[t].times;
-            if (times.length > 0 && times[0] < minTime) minTime = times[0];
-          }
-          if (minTime > 0 && isFinite(minTime)) {
-            for (let t = 0; t < clip.tracks.length; t++) {
-              const times = clip.tracks[t].times;
-              for (let k = 0; k < times.length; k++) {
-                times[k] = Math.max(0, times[k] - minTime);
-              }
-            }
-          }
-          clip.resetDuration();
-
-          const cn = (clip.name || '').toLowerCase();
-          if (cn.includes('idle')) mitaActions.idle = mitaMixer.clipAction(clip);
-          else if (cn.includes('strafel')) mitaActions.strafeL = mitaMixer.clipAction(clip);
-          else if (cn.includes('strafer')) mitaActions.strafeR = mitaMixer.clipAction(clip);
-          else if (cn.includes('walk')) mitaActions.walk = mitaMixer.clipAction(clip);
-        }
-        if (!mitaActions.idle) mitaActions.idle = mitaMixer.clipAction(bgltf.animations[0]);
-        if (mitaActions.idle) mitaActions.idle.play();
-      }
     },
     undefined,
     (err) => {
-      console.error('Mita rigged body GLB load error:', err);
+      console.error('Raiden Shogun Smol VRM load error:', err);
     },
   );
 
@@ -1288,7 +1669,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     },
     update(dt: number) {
       if (!exploreActive) {
-        mitaBodyGroup.visible = false;
+        if (mitaBodyGroup.visible) mitaBodyGroup.visible = false;
         return;
       }
       const step = Math.min(dt || 0.016, 0.05);
@@ -1309,7 +1690,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
           const cosY = Math.cos(exploreEnterFly.toYaw);
           mitaBodyGroup.position.set(
             explorePos.x + sinY * BODY_BACK_OFFSET,
-            bedroomFloorY + 0.035,
+            bedroomFloorY,
             explorePos.z + cosY * BODY_BACK_OFFSET,
           );
           mitaBodyGroup.rotation.y = exploreEnterFly.toYaw + Math.PI;
@@ -1317,10 +1698,11 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         if (headRig?.chest && headRig.hasSavedChestQ) {
           headRig.chest.quaternion.copy(headRig.savedChestQ);
         }
-        if (mitaMixer) mitaMixer.update(step);
+        updateRaidenLocomotion(step, 0, 0, 1, 0, 0);
         if (mitaBodyGroup.visible) {
           mitaBodyGroup.updateMatrixWorld(true);
           updateHeadRig(step, pNow, 0, 0, 0, 0);
+          updateRaidenBraidGravity(0, 0, 0);
           updateSkirtRig(step, 0, 0, 0, 0, 0);
         }
         updateBlink(step);
@@ -1382,12 +1764,12 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
 
       mitaBodyGroup.visible = true;
       let targetDiagYaw = 0.0;
+      const dirSign = fwdIn < 0 ? -1.0 : 1.0;
       if (!moving) {
         switchMitaAnim('idle', 0.22);
         if (mitaActions.idle) mitaActions.idle.timeScale = 1.0;
       } else {
         switchMitaAnim('walk', 0.16);
-        const dirSign = fwdIn < 0 ? -1.0 : 1.0;
         if (mitaActions.walk) {
           mitaActions.walk.timeScale = dirSign * (sprinting ? 1.48 : 1.06);
         }
@@ -1401,7 +1783,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
 
       mitaBodyGroup.position.set(
         explorePos.x + sinY * BODY_BACK_OFFSET,
-        bedroomFloorY + 0.035,
+        bedroomFloorY,
         explorePos.z + cosY * BODY_BACK_OFFSET,
       );
 
@@ -1424,7 +1806,14 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
       if (headRig?.chest && headRig.hasSavedChestQ) {
         headRig.chest.quaternion.copy(headRig.savedChestQ);
       }
-      if (mitaMixer) mitaMixer.update(step);
+      updateRaidenLocomotion(
+        step,
+        walkBobPhase,
+        walkBobAmp,
+        dirSign,
+        smoothYawVel,
+        normRight,
+      );
 
       // Head tracks camera up/down pitch, turns independently within torso follow zone, and counter-rotates strafe
       const turnLeadYaw = Math.max(
@@ -1436,6 +1825,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
 
       mitaBodyGroup.updateMatrixWorld(true);
       updateHeadRig(step, explorePitch, targetHeadYaw, targetHeadRoll, walkBobPhase, walkBobAmp);
+      updateRaidenBraidGravity(walkBobPhase, walkBobAmp, smoothYawVel);
       updateSkirtRig(step, normFwd, normRight, smoothYawVel, walkBobPhase, walkBobAmp);
       if (mitaRoot) mitaRoot.updateMatrixWorld(true);
       updateBlink(step);
@@ -1449,43 +1839,91 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         return;
       }
       const e = 1.0 - Math.pow(1.0 - Math.min(1.0, p), 3.0);
+
+      // Save Raiden's normal walk/idle right arm, wrist, finger & right sleeve pose before mirror phone pose
+      if (phoneArmRig.rightShoulder) {
+        phoneArmRig.savedShoulderQ.copy(phoneArmRig.rightShoulder.quaternion);
+      }
       phoneArmRig.savedArmQ.copy(phoneArmRig.rightArm.quaternion);
       phoneArmRig.savedElbowQ.copy(phoneArmRig.rightElbow.quaternion);
+      phoneArmRig.savedWristQ.copy(phoneArmRig.rightWrist.quaternion);
+      for (let i = 0; i < phoneArmRig.fingers.length; i++) {
+        phoneArmRig.fingers[i].savedQ.copy(phoneArmRig.fingers[i].bone.quaternion);
+      }
+      for (let i = 0; i < phoneArmRig.sleeveBones.length; i++) {
+        phoneArmRig.savedSleeveQs[i].copy(phoneArmRig.sleeveBones[i].quaternion);
+      }
       phoneArmRig.isPosedForMirror = true;
 
-      // Blend from steady base arm roll so walk/idle forearm twist never shifts the cuff away from the hand
-      phoneArmRig.rightArm.quaternion.slerp(phoneArmRig.armIdleQ, e);
-      phoneArmRig.rightElbow.quaternion.slerp(phoneArmRig.elbowIdleQ, e);
+      // 1. Lift right shoulder slightly and unwind walk arm roll cleanly from T-pose rest
+      if (phoneArmRig.rightShoulder) {
+        phoneArmRig.rightShoulder.quaternion.slerp(phoneArmRig.shoulderTargetQ, e);
+        updateBoneMatrixFast(phoneArmRig.rightShoulder);
+      }
+      phoneArmRig.rightArm.quaternion.slerp(_qIdentity, e);
+      phoneArmRig.rightElbow.quaternion.slerp(_qIdentity, e);
 
-      // Pose Mita's real right arm naturally holding up her smartphone in front of her right shoulder/chest
-      aimBoneDirBlended(phoneArmRig.rightArm, phoneArmRig.rightElbow, -0.28, -0.9, 0.36, e);
-      aimBoneDirBlended(phoneArmRig.rightElbow, phoneArmRig.rightWrist, 0.14, 0.74, 0.65, e);
+      // 2. Aim Raiden's real right upper arm & forearm to hold the smartphone in front of her face/upper chest
+      aimBoneDirBlended(phoneArmRig.rightArm, phoneArmRig.rightElbow, -0.16, -0.58, 0.80, e);
+      aimBoneDirBlended(phoneArmRig.rightElbow, phoneArmRig.rightWrist, 0.24, 0.86, 0.45, e);
 
-      const showSculptedPhoneHand = e > 0.15;
-      if (showSculptedPhoneHand) {
-        for (let i = 0; i < phoneArmRig.rightHandScaleBones.length; i++) {
-          phoneArmRig.rightHandScaleBones[i].scale.set(0.0001, 0.0001, 0.0001);
+      // 3. Orient Right wrist via a natural straight-wrist orthonormal basis in character space so:
+      //    +X (fingers) tilt naturally up-left (~38 deg), -Y (palm normal) faces Raiden's eyes, +Y (phone back) faces mirror
+      const bodyQ = mitaBodyGroup.quaternion;
+      _vWristX.set(0.76, 0.60, 0.24).normalize().applyQuaternion(bodyQ);
+      _vWristY.set(-0.22, -0.10, 0.97).normalize().applyQuaternion(bodyQ);
+      _vWristZ.crossVectors(_vWristX, _vWristY).normalize();
+      _vWristY.crossVectors(_vWristZ, _vWristX).normalize();
+      _mWristBasis.makeBasis(_vWristX, _vWristY, _vWristZ);
+      _qWristTargetW.setFromRotationMatrix(_mWristBasis);
+      phoneArmRig.rightElbow.getWorldQuaternion(_qArmParent);
+      _qArmTargetLocal.copy(_qArmParent).invert().multiply(_qWristTargetW);
+      phoneArmRig.rightWrist.quaternion.slerp(_qArmTargetLocal, e);
+      updateBoneMatrixFast(phoneArmRig.rightWrist);
+
+      // 4. Curl Raiden's real 15 right-hand finger bones around the smartphone
+      for (let i = 0; i < phoneArmRig.fingers.length; i++) {
+        const f = phoneArmRig.fingers[i];
+        f.bone.quaternion.slerp(f.gripQ, e);
+      }
+
+      // 5. Re-drape Raiden's right kimono sleeves downward under gravity from the raised elbow
+      if (raidenLocoRig) {
+        if (raidenLocoRig.sleeveR1) {
+          raidenLocoRig.sleeveR1[0].quaternion.identity();
+          aimBoneDirBlended(raidenLocoRig.sleeveR1[0], raidenLocoRig.sleeveR1[1], -0.14, -0.95, -0.26, 1.0);
+        }
+        if (raidenLocoRig.sleeveR1Mid) {
+          raidenLocoRig.sleeveR1Mid[0].quaternion.identity();
+          aimBoneDirBlended(raidenLocoRig.sleeveR1Mid[0], raidenLocoRig.sleeveR1Mid[1], -0.10, -0.97, -0.20, 0.85);
+        }
+        if (raidenLocoRig.sleeveR2) {
+          raidenLocoRig.sleeveR2[0].quaternion.identity();
+          aimBoneDirBlended(raidenLocoRig.sleeveR2[0], raidenLocoRig.sleeveR2[1], -0.14, -0.95, -0.26, 1.0);
+        }
+        if (raidenLocoRig.sleeveR2Mid) {
+          raidenLocoRig.sleeveR2Mid[0].quaternion.identity();
+          aimBoneDirBlended(raidenLocoRig.sleeveR2Mid[0], raidenLocoRig.sleeveR2Mid[1], -0.10, -0.97, -0.20, 0.85);
         }
       }
-      if (mitaRoot) mitaRoot.updateMatrixWorld(true);
 
-      // Position the Layer-1 sculpted gripping hand + smartphone seated inside Mita's right wrist cuff
-      phoneArmRig.rightWrist.getWorldPosition(_vArmP0);
-      mitaBodyGroup.worldToLocal(_vArmP0);
-      mirrorPhoneGroup.rotation.set(-0.08, Math.PI + 0.12, -0.12);
-      // Seat Body_Hand's straightened wrist cylinder [0.022, -0.044, -0.022] inside Right_wrist so the bottom edge is buried inside the red sweater cuff
-      _vArmP1.set(0.022, -0.044, -0.022).applyQuaternion(mirrorPhoneGroup.quaternion);
-      mirrorPhoneGroup.position.subVectors(_vArmP0, _vArmP1);
-      mirrorPhoneGroup.updateMatrixWorld(true);
-      mirrorPhoneGroup.visible = showSculptedPhoneHand;
+      mirrorPhoneGroup.visible = e > 0.12;
+      if (mitaRoot) mitaRoot.updateMatrixWorld(true);
     },
     onAfterMirrorRender() {
       if (!phoneArmRig || !phoneArmRig.isPosedForMirror) return;
       mirrorPhoneGroup.visible = false;
+      if (phoneArmRig.rightShoulder) {
+        phoneArmRig.rightShoulder.quaternion.copy(phoneArmRig.savedShoulderQ);
+      }
       phoneArmRig.rightArm.quaternion.copy(phoneArmRig.savedArmQ);
       phoneArmRig.rightElbow.quaternion.copy(phoneArmRig.savedElbowQ);
-      for (let i = 0; i < phoneArmRig.rightHandScaleBones.length; i++) {
-        phoneArmRig.rightHandScaleBones[i].scale.set(1, 1, 1);
+      phoneArmRig.rightWrist.quaternion.copy(phoneArmRig.savedWristQ);
+      for (let i = 0; i < phoneArmRig.fingers.length; i++) {
+        phoneArmRig.fingers[i].bone.quaternion.copy(phoneArmRig.fingers[i].savedQ);
+      }
+      for (let i = 0; i < phoneArmRig.sleeveBones.length; i++) {
+        phoneArmRig.sleeveBones[i].quaternion.copy(phoneArmRig.savedSleeveQs[i]);
       }
       phoneArmRig.isPosedForMirror = false;
       if (mitaRoot) mitaRoot.updateMatrixWorld(true);
@@ -1500,6 +1938,18 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
       domElement.removeEventListener('dblclick', onCanvasDblClick);
       window.removeEventListener('pointermove', onWindowPointerMove);
       window.removeEventListener('pointerup', onWindowPointerUp);
+      phoneBodyGeo.dispose();
+      phoneBodyMat.dispose();
+      phoneOutlineGeo.dispose();
+      phoneOutlineMat.dispose();
+      camIslandGeo.dispose();
+      camIslandMat.dispose();
+      camLensGeo.dispose();
+      camLensMat.dispose();
+      camRingGeo.dispose();
+      camRingMat.dispose();
+      phoneFrontGeo.dispose();
+      phoneFrontMat.dispose();
       scene.remove(mitaBodyGroup);
     },
   };
