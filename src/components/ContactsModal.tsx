@@ -13,9 +13,11 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
   const [submitting, setSubmitting] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const fromInputRef = useRef<HTMLInputElement | null>(null);
+  const closeTimerRef = useRef<number>(0);
 
   useEffect(() => {
     if (open) {
+      window.clearTimeout(closeTimerRef.current);
       setSubmitting(false);
       setStatusNote(null);
       const timer = window.setTimeout(() => {
@@ -23,10 +25,22 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
       }, 60);
       return () => window.clearTimeout(timer);
     }
+    return () => {
+      window.clearTimeout(closeTimerRef.current);
+    };
   }, [open]);
 
   const stopProp = (e: SyntheticEvent) => {
     e.stopPropagation();
+  };
+
+  const resetAndClose = () => {
+    window.clearTimeout(closeTimerRef.current);
+    setFromField('');
+    setMessage('');
+    setSubmitting(false);
+    setStatusNote(null);
+    onClose();
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -59,14 +73,10 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
         throw new Error(result?.error || 'Could not send right now. Please try again.');
       }
 
-      setStatusNote('Letter sent.');
       onLetterSent?.();
-      window.setTimeout(() => {
-        setFromField('');
-        setMessage('');
-        setSubmitting(false);
-        setStatusNote(null);
-        onClose();
+      setStatusNote('Letter sent.');
+      closeTimerRef.current = window.setTimeout(() => {
+        resetAndClose();
       }, 1100);
     } catch (err) {
       setSubmitting(false);
@@ -143,6 +153,7 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
               value={fromField}
               onChange={(e) => setFromField(e.target.value)}
               required
+              maxLength={120}
               className="w-full bg-transparent text-[14px] text-[#241421] placeholder-[#9c8496] outline-none"
             />
           </label>
@@ -161,6 +172,7 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
               value={message}
               onChange={(e) => setMessage(e.target.value)}
               required
+              maxLength={2000}
               rows={5}
               className="min-h-[120px] w-full resize-y bg-transparent text-[14.5px] leading-relaxed text-[#241421] placeholder-[#9c8496] outline-none"
             />

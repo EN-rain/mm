@@ -6,6 +6,18 @@ import express, { type Request, type Response } from 'express';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Load local .env files if present (Node 20.12+ built-in, ignored cleanly when absent)
+const loadEnv = (process as NodeJS.Process & { loadEnvFile?: (p?: string) => void }).loadEnvFile;
+if (typeof loadEnv === 'function') {
+  for (const envFile of ['.env', '.env.local']) {
+    try {
+      loadEnv(path.resolve(__dirname, envFile));
+    } catch {
+      // Ignore missing env file
+    }
+  }
+}
+
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
@@ -96,6 +108,34 @@ function checkRateLimit(clientKey: string, now: number): boolean {
   return true;
 }
 
+async function sendViaDiscord(webhookUrl: URL, from: string, message: string): Promise<boolean> {
+  const discordPayload = {
+    username: 'Portfolio Letterbox',
+    allowed_mentions: { parse: [] as string[] },
+    embeds: [
+      {
+        title: 'New Portfolio Letter',
+        color: 0xc97b96,
+        description: message,
+        fields: [{ name: 'From', value: from, inline: false }],
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  };
+
+  try {
+    const upstream = await fetch(webhookUrl.toString(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(discordPayload),
+      signal: AbortSignal.timeout(8000),
+    });
+    return upstream.ok;
+  } catch {
+    return false;
+  }
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
@@ -115,9 +155,19 @@ async function startServer() {
   });
 
   app.post('/api/send-letter', async (req: Request, res: Response) => {
+    const webhookUrl = validateDiscordWebhookUrl(process.env.DISCORD_WEBHOOK_URL || '');
+    if (!webhookUrl) {
+      res.status(503).json({
+        error: 'Letter delivery is not configured yet (missing DISCORD_WEBHOOK_URL on server).',
+      });
+      return;
+    }
+
     const body = req.body as { from?: unknown; message?: unknown } | undefined;
-    const from = typeof body?.from === 'string' ? body.from.trim() : '';
-    const message = typeof body?.message === 'string' ? body.message.trim() : '';
+    const rawFrom = typeof body?.from === 'string' ? body.from : '';
+    const rawMessage = typeof body?.message === 'string' ? body.message : '';
+    const from = rawFrom.replace(/[\r\n\u0000-\u001f]+/g, ' ').trim();
+    const message = rawMessage.replace(/\u0000/g, '').trim();
 
     if (!from || from.length > 120) {
       res.status(400).json({ error: 'Please enter your name or email (max 120 characters).' });
@@ -134,46 +184,15 @@ async function startServer() {
       return;
     }
 
-    const rawWebhookUrl = process.env.DISCORD_WEBHOOK_URL || '';
-    const webhookUrl = validateDiscordWebhookUrl(rawWebhookUrl);
-    if (!webhookUrl) {
-      res.status(503).json({
-        error: 'Letter delivery is not configured yet (missing DISCORD_WEBHOOK_URL on server).',
+    const delivered = await sendViaDiscord(webhookUrl, from, message);
+    if (!delivered) {
+      res.status(502).json({
+        error: 'Could not deliver letter to Discord webhook right now. Please try again.',
       });
       return;
     }
 
-    const discordPayload = {
-      username: 'Portfolio Letterbox',
-      allowed_mentions: { parse: [] as string[] },
-      embeds: [
-        {
-          title: 'New Portfolio Letter',
-          color: 0xc97b96,
-          description: message,
-          fields: [{ name: 'From', value: from, inline: false }],
-          timestamp: new Date().toISOString(),
-        },
-      ],
-    };
-
-    try {
-      const upstream = await fetch(webhookUrl.toString(), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(discordPayload),
-        signal: AbortSignal.timeout(8000),
-      });
-
-      if (!upstream.ok) {
-        res.status(502).json({ error: 'Could not deliver message to Discord right now.' });
-        return;
-      }
-
-      res.status(200).json({ ok: true });
-    } catch {
-      res.status(502).json({ error: 'Could not reach Discord webhook. Please try again.' });
-    }
+    res.status(200).json({ ok: true });
   });
 
   if (!IS_PROD) {
