@@ -23,11 +23,17 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 
 const ALLOWED_DISCORD_HOSTS = new Set([
   'discord.com',
+  'www.discord.com',
   'discordapp.com',
+  'www.discordapp.com',
   'ptb.discord.com',
+  'ptb.discordapp.com',
   'canary.discord.com',
+  'canary.discordapp.com',
 ]);
-const DISCORD_WEBHOOK_PATH_RE = /^\/api\/(?:v\d+\/)?webhooks\/\d+\/[A-Za-z0-9._-]+$/;
+const DISCORD_WEBHOOK_PATH_RE = /^\/api\/(?:v\d+\/)?webhooks\/\d+\/[A-Za-z0-9._~%-]+\/?$/;
+const INVISIBLE_AND_SPACE_RE =
+  /[\u0000-\u0020\u007f-\u00a0\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f\u2060-\u206f\u3000\ufeff]+/g;
 
 // Sliding-window per-IP rate limit: max 5 letters per 10 minutes
 const RATE_WINDOW_MS = 10 * 60 * 1000;
@@ -75,18 +81,49 @@ async function incrementVisitorCount(): Promise<number> {
   return nextCount;
 }
 
-function validateDiscordWebhookUrl(rawUrl: string): URL | null {
-  const trimmed = rawUrl.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:') return null;
-    if (!ALLOWED_DISCORD_HOSTS.has(parsed.hostname.toLowerCase())) return null;
-    if (!DISCORD_WEBHOOK_PATH_RE.test(parsed.pathname)) return null;
-    return parsed;
-  } catch {
-    return null;
+function parseDiscordWebhookUrl(rawUrl: string): { url: URL | null; reason?: string } {
+  let cleaned = rawUrl
+    .replace(INVISIBLE_AND_SPACE_RE, '')
+    .replace(/^(?:\\r|\\n)+|(?:\\r|\\n)+$/g, '')
+    .replace(/^DISCORD_WEBHOOK_URL=/i, '')
+    .replace(/^['"<]+/, '')
+    .replace(/['">]+$/, '');
+  if (!cleaned) return { url: null, reason: 'missing' };
+  if (/^(?:(?:www|ptb|canary)\.)?discord(?:app)?\.com\//i.test(cleaned)) {
+    cleaned = `https://${cleaned}`;
   }
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    return {
+      url: null,
+      reason: `Server DISCORD_WEBHOOK_URL is not a valid URL (length ${cleaned.length}). Re-copy the Webhook URL from Discord.`,
+    };
+  }
+  if (parsed.protocol !== 'https:') {
+    return {
+      url: null,
+      reason: `Server DISCORD_WEBHOOK_URL must use https:// (got ${parsed.protocol}).`,
+    };
+  }
+  if (!ALLOWED_DISCORD_HOSTS.has(parsed.hostname.toLowerCase())) {
+    return {
+      url: null,
+      reason: `Server DISCORD_WEBHOOK_URL must point to discord.com (got ${parsed.hostname}).`,
+    };
+  }
+  if (!DISCORD_WEBHOOK_PATH_RE.test(parsed.pathname)) {
+    const segments = parsed.pathname.split('/').filter(Boolean).length;
+    return {
+      url: null,
+      reason: `Server DISCORD_WEBHOOK_URL path is invalid (${segments} segments; expected /api/webhooks/{id}/{token}).`,
+    };
+  }
+  if (parsed.pathname.endsWith('/')) {
+    parsed.pathname = parsed.pathname.slice(0, -1);
+  }
+  return { url: parsed };
 }
 
 function checkRateLimit(clientKey: string, now: number): boolean {
@@ -160,17 +197,13 @@ async function startServer() {
   });
 
   app.post('/api/send-letter', async (req: Request, res: Response) => {
-    const rawWebhook = (process.env.DISCORD_WEBHOOK_URL || '').trim();
-    if (!rawWebhook) {
-      res.status(503).json({
-        error: 'Letter delivery is not configured yet (missing DISCORD_WEBHOOK_URL on server).',
-      });
-      return;
-    }
-    const webhookUrl = validateDiscordWebhookUrl(rawWebhook);
+    const { url: webhookUrl, reason } = parseDiscordWebhookUrl(process.env.DISCORD_WEBHOOK_URL || '');
     if (!webhookUrl) {
       res.status(503).json({
-        error: 'Server DISCORD_WEBHOOK_URL is invalid. Expected a Discord HTTPS webhook URL.',
+        error:
+          reason === 'missing'
+            ? 'Letter delivery is not configured yet (missing DISCORD_WEBHOOK_URL on server).'
+            : reason || 'Server DISCORD_WEBHOOK_URL is invalid. Expected a Discord HTTPS webhook URL.',
       });
       return;
     }

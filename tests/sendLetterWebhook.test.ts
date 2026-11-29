@@ -19,6 +19,30 @@ test('validateDiscordWebhookUrl accepts valid Discord HTTPS webhook URLs', () =>
   );
   assert.ok(quoted);
   assert.equal(quoted.hostname, 'discord.com');
+
+  const prefixedAndTrailing = validateDiscordWebhookUrl(
+    'DISCORD_WEBHOOK_URL=<https://discord.com/api/webhooks/123456789012345678/abcDEF_123-xyz.456/>\n',
+  );
+  assert.ok(prefixedAndTrailing);
+  assert.equal(
+    prefixedAndTrailing.pathname,
+    '/api/webhooks/123456789012345678/abcDEF_123-xyz.456',
+  );
+
+  const schemeLess = validateDiscordWebhookUrl(
+    'discord.com/api/webhooks/123456789012345678/abcDEF_123-xyz.456',
+  );
+  assert.ok(schemeLess);
+  assert.equal(schemeLess.protocol, 'https:');
+
+  const invisibleChars = validateDiscordWebhookUrl(
+    '\uFEFFhttps://discord.com/api/webhooks/123456789012345678/abcDEF\u200B_123-xyz.456\\n',
+  );
+  assert.ok(invisibleChars);
+  assert.equal(
+    invisibleChars.pathname,
+    '/api/webhooks/123456789012345678/abcDEF_123-xyz.456',
+  );
 });
 
 test('validateDiscordWebhookUrl rejects non-HTTPS, non-Discord, or invalid webhook paths', () => {
