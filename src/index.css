@@ -258,62 +258,6 @@ canvas {
   }
 }
 
-@keyframes loaderDoodleSpin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes loaderCursorBlink {
-  0%, 46% {
-    opacity: 1;
-  }
-  50%, 96% {
-    opacity: 0.15;
-  }
-  100% {
-    opacity: 1;
-  }
-}
-
-@keyframes loaderSteamRise {
-  0% {
-    opacity: 0.25;
-    transform: translate3d(0, 2.5px, 0);
-  }
-  50% {
-    opacity: 0.95;
-    transform: translate3d(1px, -1.5px, 0);
-  }
-  100% {
-    opacity: 0.25;
-    transform: translate3d(-0.5px, -4.5px, 0);
-  }
-}
-
-@keyframes loaderWavePulse {
-  0%, 100% {
-    opacity: 0.32;
-    transform: scale(0.94);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.05);
-  }
-}
-
-@keyframes loaderEqBounce {
-  0%, 100% {
-    transform: scaleY(0.45);
-  }
-  50% {
-    transform: scaleY(1.15);
-  }
-}
-
 @keyframes loaderProgressBuddyIdle {
   0%, 100% {
     transform: translate3d(0, 0, 0) rotate(-7deg);
@@ -338,6 +282,12 @@ canvas {
   }
 }
 
+.loader-compositor-layer {
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  contain: layout style paint;
+}
+
 .loader-doodle-float {
   animation: loaderDoodleFloat 3.6s ease-in-out infinite;
 }
@@ -354,37 +304,9 @@ canvas {
   animation: loaderDoodleTwinkle 2.8s ease-in-out infinite;
 }
 
-.loader-doodle-spin {
-  animation: loaderDoodleSpin 18s linear infinite;
-}
-
-.loader-reel-spin {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: loaderDoodleSpin 4.2s linear infinite;
-}
-
-.loader-cursor-blink {
-  animation: loaderCursorBlink 1.1s steps(1, end) infinite;
-}
-
-.loader-steam-rise {
-  animation: loaderSteamRise 2.4s ease-in-out infinite;
-}
-
-.loader-wave-pulse {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: loaderWavePulse 2.1s ease-in-out infinite;
-}
-
-.loader-eq-bar {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: loaderEqBounce 1.25s ease-in-out infinite;
-}
-
 .loader-progress-buddy {
+  will-change: transform;
+  backface-visibility: hidden;
   animation: loaderProgressBuddyIdle 1.35s ease-in-out infinite;
 }
 
@@ -457,7 +379,10 @@ canvas {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .visitor-digit-exit-up,
+  .visitor-digit-exit-up {
+    display: none;
+  }
+
   .visitor-digit-enter-up,
   .visitor-eye-bump {
     animation: none;

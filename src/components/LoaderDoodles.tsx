@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react';
+import { memo, useMemo, type ReactNode } from 'react';
 
 type DoodleSize = 'lg' | 'md' | 'sm';
 
@@ -67,7 +67,6 @@ const DOODLE_TEMPLATES: DoodleTemplate[] = [
           strokeLinejoin="round"
         />
         <path
-          className="loader-cursor-blink"
           d="M36 39H48"
           stroke="#a63a50"
           strokeWidth="2.2"
@@ -183,15 +182,12 @@ const DOODLE_TEMPLATES: DoodleTemplate[] = [
           strokeLinecap="round"
         />
         <path
-          className="loader-wave-pulse"
           d="M60 22C65 25 67 31 65 37"
           stroke="#a63a50"
           strokeWidth="1.9"
           strokeLinecap="round"
         />
         <path
-          className="loader-wave-pulse"
-          style={{ animationDelay: '0.45s' }}
           d="M66 16C74 21 77 31 73 40"
           stroke="#a63a50"
           strokeWidth="1.9"
@@ -233,11 +229,11 @@ const DOODLE_TEMPLATES: DoodleTemplate[] = [
           stroke="#5a3454"
           strokeWidth="2.1"
         />
-        <path className="loader-eq-bar" style={{ animationDelay: '0s' }} d="M35 53V45" stroke="#a63a50" strokeWidth="2" strokeLinecap="round" />
-        <path className="loader-eq-bar" style={{ animationDelay: '0.18s' }} d="M41 57V41" stroke="#a63a50" strokeWidth="2" strokeLinecap="round" />
-        <path className="loader-eq-bar" style={{ animationDelay: '0.32s' }} d="M47 60V38" stroke="#a63a50" strokeWidth="2" strokeLinecap="round" />
-        <path className="loader-eq-bar" style={{ animationDelay: '0.48s' }} d="M53 56V42" stroke="#a63a50" strokeWidth="2" strokeLinecap="round" />
-        <path className="loader-eq-bar" style={{ animationDelay: '0.24s' }} d="M59 52V46" stroke="#a63a50" strokeWidth="2" strokeLinecap="round" />
+        <path d="M35 53V45" stroke="#a63a50" strokeWidth="2" strokeLinecap="round" />
+        <path d="M41 57V41" stroke="#a63a50" strokeWidth="2" strokeLinecap="round" />
+        <path d="M47 60V38" stroke="#a63a50" strokeWidth="2" strokeLinecap="round" />
+        <path d="M53 56V42" stroke="#a63a50" strokeWidth="2" strokeLinecap="round" />
+        <path d="M59 52V46" stroke="#a63a50" strokeWidth="2" strokeLinecap="round" />
       </>
     ),
   },
@@ -325,7 +321,7 @@ const DOODLE_TEMPLATES: DoodleTemplate[] = [
           stroke="#5a3454"
           strokeWidth="1.7"
         />
-        <circle className="loader-cursor-blink" cx="74" cy="28" r="2.6" fill="#a63a50" />
+        <circle cx="74" cy="28" r="2.6" fill="#a63a50" />
       </>
     ),
   },
@@ -352,7 +348,6 @@ const DOODLE_TEMPLATES: DoodleTemplate[] = [
           strokeLinejoin="round"
         />
         <path
-          className="loader-wave-pulse"
           d="M58 34L66 40M52 38L57 46"
           stroke="#a63a50"
           strokeWidth="1.8"
@@ -385,15 +380,12 @@ const DOODLE_TEMPLATES: DoodleTemplate[] = [
           strokeLinecap="round"
         />
         <path
-          className="loader-steam-rise"
           d="M23 18C22 14 26 12 24 8"
           stroke="#9a677c"
           strokeWidth="1.8"
           strokeLinecap="round"
         />
         <path
-          className="loader-steam-rise"
-          style={{ animationDelay: '0.75s' }}
           d="M33 18C32 14 36 12 34 8"
           stroke="#9a677c"
           strokeWidth="1.8"
@@ -539,11 +531,11 @@ const DOODLE_TEMPLATES: DoodleTemplate[] = [
           stroke="#5a3454"
           strokeWidth="1.6"
         />
-        <g className="loader-reel-spin">
+        <g>
           <circle cx="34" cy="31" r="6" fill="#e2b4c4" stroke="#5a3454" strokeWidth="1.8" />
           <path d="M34 27.5V34.5M30.5 31H37.5" stroke="#5a3454" strokeWidth="1.3" strokeLinecap="round" />
         </g>
-        <g className="loader-reel-spin" style={{ animationDelay: '-1.4s' }}>
+        <g>
           <circle cx="62" cy="31" r="6" fill="#e2b4c4" stroke="#5a3454" strokeWidth="1.8" />
           <path d="M62 27.5V34.5M58.5 31H65.5" stroke="#5a3454" strokeWidth="1.3" strokeLinecap="round" />
         </g>
@@ -755,74 +747,74 @@ function generateScatteredLayout(): {
   return { doodles, marks };
 }
 
-export function LoaderDoodles() {
+export const LoaderDoodles = memo(function LoaderDoodles() {
   const { doodles, marks } = useMemo(() => generateScatteredLayout(), []);
 
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none absolute inset-0 overflow-hidden"
+      className="pointer-events-none absolute inset-0 overflow-hidden contain-strict"
     >
       {marks.map((mark, idx) => (
         <div
           key={mark.id}
-          className="absolute -translate-x-1/2 -translate-y-1/2"
+          className="absolute"
           style={{
             left: `${mark.x}%`,
             top: `${mark.y}%`,
             opacity: mark.opacity,
-            transform: `translate(-50%, -50%) rotate(${mark.rotate}deg)`,
+            transform: `translate3d(-50%, -50%, 0) rotate(${mark.rotate}deg)`,
           }}
         >
-          <svg
-            viewBox="0 0 20 20"
-            className="loader-doodle-twinkle h-4 w-4"
+          <div
+            className="loader-doodle-twinkle loader-compositor-layer"
             style={{
               animationDuration: `${2.4 + (idx % 5) * 0.45}s`,
               animationDelay: `${-(idx % 7) * 0.38}s`,
             }}
-            fill="none"
           >
-            {mark.kind === 0 && (
-              <path
-                d="M10 3V17M3 10H17"
-                stroke="#5a3454"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-              />
-            )}
-            {mark.kind === 1 && (
-              <path
-                d="M5 5L15 15M15 5L5 15"
-                stroke="#a63a50"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-              />
-            )}
-            {mark.kind === 2 && (
-              <polygon
-                points="10,3 17,15 3,15"
-                fill="#fff1dc"
-                stroke="#5a3454"
-                strokeWidth="1.6"
-                strokeLinejoin="round"
-              />
-            )}
-            {mark.kind === 3 && (
-              <rect
-                x="5"
-                y="5"
-                width="10"
-                height="10"
-                fill="#ffeef0"
-                stroke="#5a3454"
-                strokeWidth="1.6"
-              />
-            )}
-            {mark.kind === 4 && (
-              <circle cx="10" cy="10" r="3.4" fill="#9a677c" />
-            )}
-          </svg>
+            <svg viewBox="0 0 20 20" className="block h-4 w-4" fill="none">
+              {mark.kind === 0 && (
+                <path
+                  d="M10 3V17M3 10H17"
+                  stroke="#5a3454"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                />
+              )}
+              {mark.kind === 1 && (
+                <path
+                  d="M5 5L15 15M15 5L5 15"
+                  stroke="#a63a50"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                />
+              )}
+              {mark.kind === 2 && (
+                <polygon
+                  points="10,3 17,15 3,15"
+                  fill="#fff1dc"
+                  stroke="#5a3454"
+                  strokeWidth="1.6"
+                  strokeLinejoin="round"
+                />
+              )}
+              {mark.kind === 3 && (
+                <rect
+                  x="5"
+                  y="5"
+                  width="10"
+                  height="10"
+                  fill="#ffeef0"
+                  stroke="#5a3454"
+                  strokeWidth="1.6"
+                />
+              )}
+              {mark.kind === 4 && (
+                <circle cx="10" cy="10" r="3.4" fill="#9a677c" />
+              )}
+            </svg>
+          </div>
         </div>
       ))}
 
@@ -841,23 +833,27 @@ export function LoaderDoodles() {
               left: `${item.x}%`,
               top: `${item.y}%`,
               opacity: item.opacity,
-              transform: `translate(-50%, -50%) rotate(${item.rotate}deg) scale(${item.scale})`,
+              transform: `translate3d(-50%, -50%, 0) rotate(${item.rotate}deg) scale(${item.scale})`,
             }}
           >
-            <svg
-              viewBox={item.template.viewBox}
-              className={`${item.template.className} ${motionClass}`}
+            <div
+              className={`${motionClass} loader-compositor-layer`}
               style={{
                 animationDuration: `${item.durationSec}s`,
                 animationDelay: `${item.delaySec}s`,
               }}
-              fill="none"
             >
-              {item.template.render()}
-            </svg>
+              <svg
+                viewBox={item.template.viewBox}
+                className={`block ${item.template.className}`}
+                fill="none"
+              >
+                {item.template.render()}
+              </svg>
+            </div>
           </div>
         );
       })}
     </div>
   );
-}
+});

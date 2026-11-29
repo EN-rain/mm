@@ -14,6 +14,7 @@ interface WallFramesRigOptions {
   normalMatFront: THREE.MeshNormalMaterial;
   meshEntries: MeshNormalEntry[];
   onAssetLoaded?: () => void;
+  loadingManager?: THREE.LoadingManager;
 }
 
 type FrameFinish = 'walnut' | 'birch' | 'rosewood' | 'plum' | 'cream';
@@ -788,7 +789,7 @@ function measureInnerWallPlanes(roomRoot: THREE.Object3D): {
  * tuned to the cel-shaded lighting and edge-outline pass.
  */
 export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigController {
-  const { roomRoot, maxAniso, normalMatFront, meshEntries, onAssetLoaded } = opts;
+  const { roomRoot, maxAniso, normalMatFront, meshEntries, onAssetLoaded, loadingManager } = opts;
 
   const group = new THREE.Group();
   group.name = 'WallPictureFramesGroup';
@@ -911,7 +912,7 @@ export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigCo
   );
 
   const walls = measureInnerWallPlanes(roomRoot);
-  const texLoader = new THREE.TextureLoader();
+  const texLoader = new THREE.TextureLoader(loadingManager);
 
   interface FrameMergeBucket {
     name: string;

@@ -34,6 +34,7 @@ import {
 } from './mobileCamera';
 
 import { acquireWebGLContext } from './webglBackend';
+import { formatMegabytes, preloadStartupAssets } from './assetPreloader';
 
 type CameraMode = 'default' | 'bookOpen' | 'works' | 'explore';
 
@@ -111,6 +112,9 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private sceneDirty = true;
   private avatarPreloadTimerId = 0;
   private avatarWarmupTimerId = 0;
+  private loadFinishTimerId = 0;
+  private preloadAbort = new AbortController();
+  private sceneLoaded = false;
   private statueMeshes: THREE.Mesh[] = [];
   private statueHitBox: THREE.Box3 | null = null;
   private statueRaycaster = new THREE.Raycaster();
@@ -171,7 +175,13 @@ export class BedroomSceneController implements BedroomSceneHandle {
   }
 
   private wakeFromSoftwareIdle() {
-    if (!this.isSoftwareGl || !this.softwareSleepPending || this.disposed || this.isTabHidden) {
+    if (
+      !this.sceneLoaded ||
+      !this.isSoftwareGl ||
+      !this.softwareSleepPending ||
+      this.disposed ||
+      this.isTabHidden
+    ) {
       return;
     }
     this.softwareSleepPending = false;
@@ -351,7 +361,6 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
     this.bindEvents();
     this.loadRoom();
-    this.scheduleNextFrame();
   }
 
   private bindEvents() {
@@ -369,7 +378,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
     if (this.isTabHidden) {
       cancelAnimationFrame(this.frameId);
       window.clearTimeout(this.timerId);
-    } else if (!this.disposed) {
+    } else if (!this.disposed && this.sceneLoaded) {
       const now = performance.now();
       this.lastFrameTime = now;
       this.perfLastEmitTime = now;
@@ -627,7 +636,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
   }
 
   private loadRoom() {
-    this.callbacks.onProgress(22, 'Loading bedroom scene...');
+    this.callbacks.onProgress(0, 'Preparing 3D assets...');
     // Software WebGL emulates anisotropic filtering in CPU loops (up to 8x texel fetches/fragment);
     // keep trilinear mipmaps with anisotropy=1 on CPU-only hardware, and full hardware AF on GPUs.
     const maxAniso = this.isSoftwareGl
@@ -636,12 +645,95 @@ export class BedroomSceneController implements BedroomSceneHandle {
         ? this.renderer.capabilities.getMaxAnisotropy()
         : 4;
 
-    const gltfLoader = new GLTFLoader();
-    gltfLoader.load(
-      '/assets/mita_bedroom.glb',
-      (gltf) => {
+    void (async () => {
+      let lastReportedPct = 0;
+      const emitMonotonicProgress = (pct: number, label: string) => {
         if (this.disposed) return;
-        this.callbacks.onProgress(62, 'Building lighting & interactive book...');
+        const clamped = Math.max(lastReportedPct, Math.min(100, Math.round(pct)));
+        lastReportedPct = clamped;
+        this.callbacks.onProgress(clamped, label);
+      };
+
+      // Phase 1 (0% -> 72%): Real streaming download of all startup 3D GLBs and textures into THREE.Cache
+      await preloadStartupAssets((snap) => {
+        const pct = Math.round(snap.fraction * 72);
+        const label = `Preloading ${snap.activeLabel.toLowerCase()} (${formatMegabytes(snap.loadedBytes)} / ${formatMegabytes(snap.totalBytes)} MB)`;
+        emitMonotonicProgress(pct, label);
+      }, this.preloadAbort.signal);
+
+      if (this.disposed) return;
+      emitMonotonicProgress(74, 'Parsing bedroom architecture...');
+
+      // Phase 2 (74% -> 95%): Parse core room + all furniture/art rigs through one shared LoadingManager
+      const rigManager = new THREE.LoadingManager();
+      let sceneFinalized = false;
+
+      const finalizeLoadedScene = () => {
+        if (sceneFinalized || this.disposed) return;
+        sceneFinalized = true;
+        window.clearTimeout(this.loadFinishTimerId);
+
+        emitMonotonicProgress(96, 'Compiling shaders & first frame...');
+
+        // Freeze static room/monitor/mirror world matrices so Three.js skips 110+ matrix recomposes every frame
+        if (this.roomRoot) {
+          this.roomRoot.updateMatrixWorld(true);
+          this.roomRoot.traverse((obj) => {
+            obj.matrixAutoUpdate = false;
+          });
+        }
+
+        // Bake the static windowsill shadow map once and pre-compile GPU shaders during load
+        if (!this.isSoftwareGl) {
+          this.renderer.shadowMap.needsUpdate = true;
+          this.renderer.compile(this.scene, this.camera);
+        }
+
+        // Render the first complete 3D frame before dismissing the loading overlay so nothing pops in
+        this.markSceneDirty();
+        this.moteMat.uniforms.uTime.value = performance.now() * 0.001;
+        this.kotatsuRig?.update(performance.now() * 0.001);
+        this.bookRig?.update(0);
+        this.updateCameraFlyAndParallax(0, 0);
+        this.renderScene();
+        this.sceneDirty = false;
+
+        emitMonotonicProgress(100, 'Ready');
+        this.sceneLoaded = true;
+        this.lastFrameTime = performance.now();
+        this.perfLastEmitTime = this.lastFrameTime;
+        this.scheduleNextFrame();
+        requestAnimationFrame(() => {
+          if (!this.disposed) {
+            this.callbacks.onLoaded();
+          }
+        });
+
+        // Preload Explore avatar & warm up shaders cleanly in background so entering Explore never stalls
+        this.avatarPreloadTimerId = window.setTimeout(() => {
+          if (!this.disposed) {
+            this.exploreCtrl?.preload();
+          }
+        }, 900);
+      };
+
+      rigManager.onProgress = (_url, itemsLoaded, itemsTotal) => {
+        if (this.disposed || sceneFinalized) return;
+        const frac = itemsTotal > 0 ? itemsLoaded / itemsTotal : 1;
+        const pct = 75 + Math.round(frac * 20);
+        emitMonotonicProgress(pct, `Assembling room & props (${itemsLoaded}/${itemsTotal})...`);
+      };
+      rigManager.onLoad = () => {
+        finalizeLoadedScene();
+      };
+
+      const coreGltfLoader = new GLTFLoader();
+      const gltfLoader = new GLTFLoader(rigManager);
+      coreGltfLoader.load(
+        '/assets/mita_bedroom.glb',
+        (gltf) => {
+          if (this.disposed) return;
+          emitMonotonicProgress(76, 'Building lighting & interactive book...');
 
         const roomRoot = gltf.scene;
         this.roomRoot = roomRoot;
@@ -819,9 +911,15 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
         // Build 3D exterior window scenery backdrop (after exactFloorY so exterior planes never affect room floor height)
         const windowPlaneMesh = (roomRoot.getObjectByName('mesh_264') as THREE.Mesh) ?? null;
-        this.windowParallax = createWindowParallaxView(roomRoot, windowPlaneMesh, maxAniso, () => {
-          this.markSceneDirty();
-        });
+        this.windowParallax = createWindowParallaxView(
+          roomRoot,
+          windowPlaneMesh,
+          maxAniso,
+          () => {
+            this.markSceneDirty();
+          },
+          rigManager,
+        );
         this.normalPassHidden.push(this.windowParallax.group);
         if (windowPlaneMesh) this.normalPassHidden.push(windowPlaneMesh);
 
@@ -1012,6 +1110,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
           normalMatDouble: this.normalMatDouble,
           meshEntries: this.meshEntries,
           onAssetLoaded: () => this.markSceneDirty(),
+          loadingManager: rigManager,
         });
 
         this.medicalShelfRig = createMedicalShelfRig({
@@ -1021,6 +1120,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
           normalMatDouble: this.normalMatDouble,
           meshEntries: this.meshEntries,
           onAssetLoaded: () => this.markSceneDirty(),
+          loadingManager: rigManager,
         });
 
         this.pianoRig = createPianoRig({
@@ -1030,6 +1130,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
           normalMatDouble: this.normalMatDouble,
           meshEntries: this.meshEntries,
           onAssetLoaded: () => this.markSceneDirty(),
+          loadingManager: rigManager,
         });
 
         this.cornerPropsRig = createCornerPropsRig({
@@ -1040,6 +1141,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
           normalMatDouble: this.normalMatDouble,
           meshEntries: this.meshEntries,
           onAssetLoaded: () => this.markSceneDirty(),
+          loadingManager: rigManager,
         });
 
         this.wallFramesRig = createWallFramesRig({
@@ -1048,6 +1150,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
           normalMatFront: this.normalMatFront,
           meshEntries: this.meshEntries,
           onAssetLoaded: () => this.markSceneDirty(),
+          loadingManager: rigManager,
         });
         const wallFramesGlass = roomRoot.getObjectByName('wall_frames_glass_merged');
         if (wallFramesGlass) this.normalPassHidden.push(wallFramesGlass);
@@ -1108,6 +1211,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
           },
           getBaseFov: () => getBaseCameraFov(window.innerWidth, window.innerHeight),
           getViewportSize: () => ({ width: window.innerWidth, height: window.innerHeight }),
+          loadingManager: rigManager,
         });
 
         this.monitorOS = createMonitorOS({
@@ -1362,41 +1466,18 @@ export class BedroomSceneController implements BedroomSceneHandle {
           },
         );
 
-        // Freeze static room/monitor/mirror world matrices so Three.js skips 110+ matrix recomposes every frame
-        roomRoot.updateMatrixWorld(true);
-        roomRoot.traverse((obj) => {
-          obj.matrixAutoUpdate = false;
-        });
-
-        // Bake the static windowsill shadow map once and pre-compile GPU shaders during load
-        if (!this.isSoftwareGl) {
-          this.renderer.shadowMap.needsUpdate = true;
-          this.renderer.compile(this.scene, this.camera);
-        }
-
-        this.markSceneDirty();
-        this.callbacks.onProgress(100, 'Ready');
-        window.setTimeout(() => {
-          if (!this.disposed) this.callbacks.onLoaded();
-        }, 280);
-
-        // Preload Explore avatar & warm up shaders cleanly in background so entering Explore never stalls
-        this.avatarPreloadTimerId = window.setTimeout(() => {
-          if (!this.disposed) {
-            this.exploreCtrl?.preload();
-          }
-        }, 900);
+        // Safety guard: if an optional external prop fails to settle, still reveal cleanly
+        this.loadFinishTimerId = window.setTimeout(() => {
+          finalizeLoadedScene();
+        }, 6500);
       },
-      (xhr) => {
-        if (xhr.total > 0) {
-          const pct = 20 + Math.round((xhr.loaded / xhr.total) * 40);
-          this.callbacks.onProgress(pct, 'Loading bedroom scene...');
-        }
-      },
+      undefined,
       (err) => {
         console.error('Bedroom GLTF load error:', err);
+        finalizeLoadedScene();
       },
     );
+    })();
   }
 
   // Strictly the visible bedroom materials that have pink textures (floor mat_143, wood, trim & white cabinets are excluded)
@@ -2270,7 +2351,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
   }
 
   private scheduleNextFrame() {
-    if (this.disposed || this.isTabHidden) return;
+    if (!this.sceneLoaded || this.disposed || this.isTabHidden) return;
     this.softwareSleepPending = false;
     this.frameId = requestAnimationFrame(this.tick);
   }
@@ -2508,10 +2589,12 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
   dispose() {
     this.disposed = true;
+    this.preloadAbort.abort();
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.timerId);
     window.clearTimeout(this.avatarPreloadTimerId);
     window.clearTimeout(this.avatarWarmupTimerId);
+    window.clearTimeout(this.loadFinishTimerId);
 
     window.removeEventListener('pointermove', this.onWindowPointerMove);
     window.removeEventListener('pointerleave', this.onWindowPointerLeave);

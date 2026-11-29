@@ -16,6 +16,7 @@ interface PianoRigOptions {
   normalMatDouble: THREE.MeshNormalMaterial;
   meshEntries: MeshNormalEntry[];
   onAssetLoaded?: () => void;
+  loadingManager?: THREE.LoadingManager;
 }
 
 const PIANO_GLB_URL = '/assets/models/upright_piano.glb';
@@ -26,7 +27,15 @@ const PIANO_GLB_URL = '/assets/models/upright_piano.glb';
  * with its back flush against the +X wall and keys/stool facing -X into the room.
  */
 export function createPianoRig(opts: PianoRigOptions): PianoRigController {
-  const { roomRoot, floorY, maxAniso, normalMatDouble, meshEntries, onAssetLoaded } = opts;
+  const {
+    roomRoot,
+    floorY,
+    maxAniso,
+    normalMatDouble,
+    meshEntries,
+    onAssetLoaded,
+    loadingManager,
+  } = opts;
 
   const group = new THREE.Group();
   group.name = 'CornerUprightPianoGroup';
@@ -45,7 +54,7 @@ export function createPianoRig(opts: PianoRigOptions): PianoRigController {
     addedEntries.push(entry);
   };
 
-  const loader = new GLTFLoader();
+  const loader = new GLTFLoader(loadingManager);
   loader.load(
     PIANO_GLB_URL,
     (gltf) => {

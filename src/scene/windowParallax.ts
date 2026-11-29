@@ -76,6 +76,7 @@ export function createWindowParallaxView(
   windowPlaneMesh: THREE.Mesh | null,
   maxAniso: number,
   onTextureLoaded?: () => void,
+  loadingManager?: THREE.LoadingManager,
 ): WindowParallaxController {
   const group = new THREE.Group();
   group.name = 'window_parallax_exterior_group';
@@ -146,7 +147,7 @@ export function createWindowParallaxView(
   sceneryMesh.rotation.y = Math.PI / 2; // Faces +X into the bedroom
   group.add(sceneryMesh);
 
-  const texLoader = new THREE.TextureLoader();
+  const texLoader = new THREE.TextureLoader(loadingManager);
   texLoader.load(
     WINDOW_SCENERY_URL,
     (loadedTex) => {

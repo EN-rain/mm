@@ -246,8 +246,8 @@ export function LoaderOverlay({ progress, hidden }: LoaderOverlayProps) {
               <div className="hud-bar-clip relative h-[13px] w-full overflow-hidden bg-[#ffeef0]">
                 <div
                   id="fill"
-                  className="h-full bg-gradient-to-r from-[#8f5777] via-[#b87391] to-[#d97789] transition-[width] duration-150 ease-out"
-                  style={{ width: `${displayPct}%` }}
+                  className="h-full w-full origin-left bg-gradient-to-r from-[#8f5777] via-[#b87391] to-[#d97789] will-change-transform"
+                  style={{ transform: `scaleX(${displayPct / 100})` }}
                 />
               </div>
             </div>
@@ -255,36 +255,37 @@ export function LoaderOverlay({ progress, hidden }: LoaderOverlayProps) {
             {/* Gliding geometric diamond shuttle + lively sketching doodle buddy */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 transition-[left] duration-150 ease-out"
+              className="pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2"
               style={{ left: `${Math.max(1.5, Math.min(98.5, displayPct))}%` }}
             >
               {/* Hand-drawn pencil doodle idling & scribbling above the progress tip */}
-              <svg
-                viewBox="0 0 44 44"
-                className="loader-progress-buddy absolute -top-[34px] left-1/2 h-8 w-8 -translate-x-[38%] drop-shadow-[0_1.5px_0_rgba(90,52,84,0.18)]"
-                fill="none"
-              >
-                <path
-                  d="M11 29L29 11L36 18L18 36L8 39L11 29Z"
-                  fill="#fff1dc"
-                  stroke="#5a3454"
-                  strokeWidth="2.1"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M25 15L32 22M12 29L18 35"
-                  stroke="#5a3454"
-                  strokeWidth="1.8"
-                />
-                <path d="M9 38L13.5 36.8L10.2 33.5L9 38Z" fill="#a63a50" />
-                <path
-                  className="loader-doodle-twinkle"
-                  d="M36 7V12M33.5 9.5H38.5"
-                  stroke="#a63a50"
-                  strokeWidth="1.7"
-                  strokeLinecap="round"
-                />
-              </svg>
+              <div className="loader-progress-buddy absolute -top-[34px] left-1/2 h-8 w-8 -translate-x-[38%]">
+                <svg
+                  viewBox="0 0 44 44"
+                  className="block h-full w-full drop-shadow-[0_1.5px_0_rgba(90,52,84,0.18)]"
+                  fill="none"
+                >
+                  <path
+                    d="M11 29L29 11L36 18L18 36L8 39L11 29Z"
+                    fill="#fff1dc"
+                    stroke="#5a3454"
+                    strokeWidth="2.1"
+                    strokeLinejoin="round"
+                  />
+                  <path
+                    d="M25 15L32 22M12 29L18 35"
+                    stroke="#5a3454"
+                    strokeWidth="1.8"
+                  />
+                  <path d="M9 38L13.5 36.8L10.2 33.5L9 38Z" fill="#a63a50" />
+                  <path
+                    d="M36 7V12M33.5 9.5H38.5"
+                    stroke="#a63a50"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </div>
 
               <svg
                 viewBox="0 0 20 20"

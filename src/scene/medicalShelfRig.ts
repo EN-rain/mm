@@ -15,6 +15,7 @@ interface MedicalShelfRigOptions {
   normalMatDouble: THREE.MeshNormalMaterial;
   meshEntries: MeshNormalEntry[];
   onAssetLoaded?: () => void;
+  loadingManager?: THREE.LoadingManager;
 }
 
 interface ShelfPropPlacement {
@@ -234,7 +235,15 @@ function buildStyledMaterial(
  * 2x2 hanging wall cubby shelf (mesh_260) above the 4-drawer cabinet.
  */
 export function createMedicalShelfRig(opts: MedicalShelfRigOptions): MedicalShelfRigController {
-  const { roomRoot, maxAniso, normalMatFront, normalMatDouble, meshEntries, onAssetLoaded } = opts;
+  const {
+    roomRoot,
+    maxAniso,
+    normalMatFront,
+    normalMatDouble,
+    meshEntries,
+    onAssetLoaded,
+    loadingManager,
+  } = opts;
 
   const group = new THREE.Group();
   group.name = 'MedicalShelfGroup';
@@ -254,7 +263,7 @@ export function createMedicalShelfRig(opts: MedicalShelfRigOptions): MedicalShel
     addedEntries.push(entry);
   };
 
-  const loader = new GLTFLoader();
+  const loader = new GLTFLoader(loadingManager);
   const templateCache = new Map<string, Promise<THREE.Group>>();
   const sharedPalette = new Map<string, THREE.Material>();
 

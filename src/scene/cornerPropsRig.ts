@@ -18,12 +18,13 @@ interface CornerPropsRigOptions {
   normalMatDouble: THREE.MeshNormalMaterial;
   meshEntries: MeshNormalEntry[];
   onAssetLoaded?: () => void;
+  loadingManager?: THREE.LoadingManager;
 }
 
 const BUNNY_SLIPPERS_GLB_URL = '/assets/models/bunny_slippers.glb';
 const HOUSE_SLIPPERS_GLB_URL = '/assets/models/house_slippers.glb';
 
-function createWoodGrainTexture(
+export function createWoodGrainTexture(
   baseHex: string,
   grainHex: string,
   maxAniso: number,
@@ -125,6 +126,7 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
     normalMatDouble,
     meshEntries,
     onAssetLoaded,
+    loadingManager,
   } = opts;
 
   const group = new THREE.Group();
@@ -633,7 +635,7 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
   });
 
   // Load real free CC-BY open-source 3D slipper pairs onto the slatted bench rack
-  const loader = new GLTFLoader();
+  const loader = new GLTFLoader(loadingManager);
 
   const loadOpenSourceSlipperPair = (
     url: string,

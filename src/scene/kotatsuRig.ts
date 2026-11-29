@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { MeshNormalEntry } from '../types/scene';
 import { linearHex } from './colorUtils';
+import { createWoodGrainTexture } from './cornerPropsRig';
 
 export interface KotatsuBounds {
   centerX: number;
@@ -26,6 +27,7 @@ interface KotatsuRigOptions {
   normalMatDouble: THREE.MeshNormalMaterial;
   meshEntries: MeshNormalEntry[];
   onAssetLoaded?: () => void;
+  loadingManager?: THREE.LoadingManager;
 }
 
 const KOTATSU_GLB_URL = '/assets/models/kotatsu.glb';
@@ -221,64 +223,14 @@ function buildKotatsuBlanketTexture(
 }
 
 /**
- * Remaps the dark charcoal GLB wood textures (Tabla / Mesa, raw lum ~8..64) onto warm
- * pastel honey-birch (for the tabletop) and soft warm walnut (for the under-frame),
- * matching the birch/walnut furniture used across the rest of the bedroom.
+ * Builds the exact light birch wood grain texture used on the bedroom vinyl cabinet
+ * (#edd1b6 base with #c69a74 grain lines) so the kotatsu tabletop matches it seamlessly.
  */
-function buildKotatsuWoodTexture(
-  srcTex: THREE.Texture | null,
-  variant: 'top' | 'frame',
-  maxAniso: number,
-): THREE.CanvasTexture {
-  const srcImg = srcTex?.image as
-    | (HTMLImageElement | HTMLCanvasElement | ImageBitmap)
-    | undefined;
-  const w = srcImg && 'width' in srcImg && srcImg.width > 0 ? srcImg.width : 512;
-  const h = srcImg && 'height' in srcImg && srcImg.height > 0 ? srcImg.height : 512;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
-
-  const isTop = variant === 'top';
-  // Top matches cornerPropsRig birch (#edd1b6 / #c69a74); frame uses warm soft walnut (#c99e7d / #9c6e50)
-  const rMin = isTop ? 198 : 156;
-  const rSpan = isTop ? 44 : 48;
-  const gMin = isTop ? 156 : 114;
-  const gSpan = isTop ? 58 : 46;
-  const bMin = isTop ? 120 : 88;
-  const bSpan = isTop ? 68 : 42;
-
-  if (srcImg && 'width' in srcImg && srcImg.width > 0) {
-    ctx.drawImage(srcImg as CanvasImageSource, 0, 0, w, h);
-    const imgData = ctx.getImageData(0, 0, w, h);
-    const d = imgData.data;
-
-    const lutR = new Uint8Array(256);
-    const lutG = new Uint8Array(256);
-    const lutB = new Uint8Array(256);
-    for (let l = 0; l < 256; l++) {
-      const rawT = Math.max(0, Math.min(1, (l - 10) / 54));
-      const t = Math.pow(rawT, 0.88);
-      lutR[l] = Math.round(rMin + t * rSpan);
-      lutG[l] = Math.round(gMin + t * gSpan);
-      lutB[l] = Math.round(bMin + t * bSpan);
-    }
-
-    for (let i = 0; i < d.length; i += 4) {
-      const lum = (77 * d[i] + 150 * d[i + 1] + 29 * d[i + 2]) >> 8;
-      d[i] = lutR[lum];
-      d[i + 1] = lutG[lum];
-      d[i + 2] = lutB[lum];
-    }
-    ctx.putImageData(imgData, 0, 0);
-  } else {
-    ctx.fillStyle = isTop ? '#e3bfa0' : '#b78968';
-    ctx.fillRect(0, 0, w, h);
-  }
-
-  return cloneRemappedCanvasTexture(canvas, srcTex, maxAniso, THREE.RepeatWrapping);
+function buildKotatsuBirchTexture(maxAniso: number): THREE.CanvasTexture {
+  const tex = createWoodGrainTexture('#edd1b6', '#c69a74', maxAniso);
+  tex.repeat.set(1.15, 1.15);
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /**
@@ -289,8 +241,16 @@ function buildKotatsuWoodTexture(
  * - Animated rising steam wisps floating above the teacup
  */
 export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigController {
-  const { scene, bounds, maxAniso, normalMatFront, normalMatDouble, meshEntries, onAssetLoaded } =
-    opts;
+  const {
+    scene,
+    bounds,
+    maxAniso,
+    normalMatFront,
+    normalMatDouble,
+    meshEntries,
+    onAssetLoaded,
+    loadingManager,
+  } = opts;
   const { centerX, topY, centerZ, widthX, depthZ, floorY } = bounds;
 
   const group = new THREE.Group();
@@ -320,7 +280,7 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
   const halfW = topW * 0.5;
   const halfD = topD * 0.5;
 
-  const loader = new GLTFLoader();
+  const loader = new GLTFLoader(loadingManager);
 
   // 1. Load real cloth-simulated Japanese Kotatsu + fitted square floor mat GLB asset
   loader.load(
@@ -390,12 +350,8 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
             finalMap = buildKotatsuBlanketTexture(srcMap, maxAniso);
             if (srcMap) srcMap.dispose();
             disposables.push(finalMap);
-          } else if (lower.includes('tabla')) {
-            finalMap = buildKotatsuWoodTexture(srcMap, 'top', maxAniso);
-            if (srcMap) srcMap.dispose();
-            disposables.push(finalMap);
-          } else if (lower.includes('mesa')) {
-            finalMap = buildKotatsuWoodTexture(srcMap, 'frame', maxAniso);
+          } else if (lower.includes('tabla') || lower.includes('mesa')) {
+            finalMap = buildKotatsuBirchTexture(maxAniso);
             if (srcMap) srcMap.dispose();
             disposables.push(finalMap);
           } else if (finalMap) {
@@ -404,8 +360,8 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
             disposables.push(finalMap);
           }
 
-          // Calibrated soft emissive lift matching room lighting & cornerPropsRig materials
-          let tint = 0xffffff;
+          // Calibrated soft emissive lift matching room lighting & cornerPropsRig birch wood
+          const tint = 0xffffff;
           let emissive = 0x000000;
           let emissiveIntensity = 0;
           if (lower.includes('alfombra')) {
@@ -414,13 +370,9 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
           } else if (lower.includes('manto')) {
             emissive = 0x3b345c;
             emissiveIntensity = 0.24;
-          } else if (lower.includes('tabla')) {
-            tint = 0xfff8f2;
+          } else if (lower.includes('tabla') || lower.includes('mesa')) {
             emissive = 0x4a3121;
-            emissiveIntensity = 0.22;
-          } else if (lower.includes('mesa')) {
-            emissive = 0x362015;
-            emissiveIntensity = 0.20;
+            emissiveIntensity = 0.16;
           }
 
           const lambert = new THREE.MeshLambertMaterial({

@@ -68,6 +68,7 @@ export const VisitorCounterHud = memo(function VisitorCounterHud({
 }: VisitorCounterHudProps) {
   const [targetInitialCount, setTargetInitialCount] = useState<number | null>(null);
   const [rollState, setRollState] = useState<CountRollState | null>(null);
+  const [isRolling, setIsRolling] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -86,6 +87,33 @@ export const VisitorCounterHud = memo(function VisitorCounterHud({
       active = false;
     };
   }, []);
+
+  // Automatically clear the transient exiting digit once the upward roll finishes
+  useEffect(() => {
+    if (!rollState || rollState.rollId === 0 || rollState.current <= rollState.previous) {
+      setIsRolling(false);
+      return;
+    }
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (prefersReduced) {
+      setIsRolling(false);
+      return;
+    }
+
+    setIsRolling(true);
+    const doneId = window.setTimeout(() => {
+      setIsRolling(false);
+    }, 450);
+
+    return () => {
+      window.clearTimeout(doneId);
+    };
+  }, [rollState]);
 
   // Once the HUD becomes visible, animate the user's own arrival (+1) and
   // schedule occasional subtle simulated new visits while the tab is active.
@@ -146,7 +174,7 @@ export const VisitorCounterHud = memo(function VisitorCounterHud({
   const maxLen = Math.max(currentStr.length, previousStr.length);
   const currChars = currentStr.padStart(maxLen, ' ').split('');
   const prevChars = previousStr.padStart(maxLen, ' ').split('');
-  const hasIncremented = rollState.rollId > 0 && rollState.current > rollState.previous;
+  const showRollAnim = isRolling && rollState.rollId > 0 && rollState.current > rollState.previous;
 
   return (
     <aside
@@ -166,7 +194,7 @@ export const VisitorCounterHud = memo(function VisitorCounterHud({
           <div className="hud-bar-clip hud-font-mono flex items-center gap-1.5 bg-[#faf5ed]/[0.97] px-2.5 py-1.5 text-[11px] leading-none font-semibold text-[#4a1c2d] sm:gap-2 sm:px-3 sm:py-1.5 sm:text-[11.5px]">
             <Eye
               key={`eye-${rollState.rollId}`}
-              className={`h-3.5 w-3.5 shrink-0 text-[#a63a50] ${hasIncremented ? 'visitor-eye-bump' : ''}`}
+              className={`h-3.5 w-3.5 shrink-0 text-[#a63a50] ${showRollAnim ? 'visitor-eye-bump' : ''}`}
               aria-hidden="true"
             />
             <span
@@ -177,12 +205,15 @@ export const VisitorCounterHud = memo(function VisitorCounterHud({
               {currChars.map((ch, idx) => {
                 if (ch === ' ') return null;
                 const prevCh = prevChars[idx];
-                const changed = hasIncremented && prevCh !== ch;
+                const changed = showRollAnim && prevCh !== ch;
                 const posFromRight = maxLen - idx;
 
                 if (!changed) {
                   return (
-                    <span key={`slot-${posFromRight}`} className="inline-block leading-[1.15]">
+                    <span
+                      key={`slot-${posFromRight}`}
+                      className="inline-flex h-[1.2em] items-center justify-center leading-none"
+                    >
                       {ch}
                     </span>
                   );
@@ -191,24 +222,24 @@ export const VisitorCounterHud = memo(function VisitorCounterHud({
                 return (
                   <span
                     key={`slot-${posFromRight}`}
-                    className="relative inline-block h-[1.15em] overflow-hidden align-top leading-[1.15]"
+                    className="relative inline-flex h-[1.2em] items-center justify-center overflow-hidden leading-none"
                   >
                     {/* Invisible spacer preserves exact character width */}
-                    <span aria-hidden="true" className="invisible inline-block">
+                    <span aria-hidden="true" className="invisible inline-block leading-none">
                       {ch}
                     </span>
                     {prevCh && prevCh !== ' ' && (
                       <span
                         key={`exit-${posFromRight}-${rollState.rollId}`}
                         aria-hidden="true"
-                        className="visitor-digit-exit-up absolute inset-0 inline-block"
+                        className="visitor-digit-exit-up absolute inset-0 flex items-center justify-center leading-none"
                       >
                         {prevCh}
                       </span>
                     )}
                     <span
                       key={`enter-${posFromRight}-${rollState.rollId}`}
-                      className="visitor-digit-enter-up absolute inset-0 inline-block"
+                      className="visitor-digit-enter-up absolute inset-0 flex items-center justify-center leading-none"
                     >
                       {ch}
                     </span>

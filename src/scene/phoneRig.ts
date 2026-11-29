@@ -29,6 +29,7 @@ interface PhoneRigOptions {
   onOpenLetterPrompt?: () => void;
   getBaseFov?: () => number;
   getViewportSize?: () => { width: number; height: number };
+  loadingManager?: THREE.LoadingManager;
 }
 
 function pRoundRect(
@@ -53,7 +54,15 @@ function pRoundRect(
 }
 
 export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
-  const { camera, domElement, maxAniso, onOpenLetterPrompt, getBaseFov, getViewportSize } = opts;
+  const {
+    camera,
+    domElement,
+    maxAniso,
+    onOpenLetterPrompt,
+    getBaseFov,
+    getViewportSize,
+    loadingManager,
+  } = opts;
 
   const phoneRigGroup = new THREE.Group();
   phoneRigGroup.visible = false;
@@ -396,7 +405,7 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
 
   // Build Raiden Shogun Smol's iconic flowing right kimono furisode sleeve + dark-indigo wrist guard
   // aligned along the exact forearm axis of mita_hand_phone.glb so the Contacts arm matches her outfit 1:1
-  const texLoader = new THREE.TextureLoader();
+  const texLoader = new THREE.TextureLoader(loadingManager);
   const raidenKimonoTex = texLoader.load('/assets/raiden_kimono_tex.jpg');
   raidenKimonoTex.colorSpace = THREE.SRGBColorSpace;
   raidenKimonoTex.anisotropy = Math.min(maxAniso, 8);
@@ -624,7 +633,7 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
   };
 
   // Load rigged hand + smartphone GLB on Layer 2 (visible to main camera, hidden from planar mirror vCam)
-  const gltfLoader = new GLTFLoader();
+  const gltfLoader = new GLTFLoader(loadingManager);
   gltfLoader.load(
     '/assets/mita_hand_phone.glb',
     (hgltf) => {

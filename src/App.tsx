@@ -45,8 +45,8 @@ export function App() {
   const sceneRef = useRef<BedroomSceneHandle | null>(null);
   const isMobile = useIsMobileViewport();
 
-  const [loadProgress, setLoadProgress] = useState(12);
-  const [loadStatus, setLoadStatus] = useState('Loading scene...');
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [loadStatus, setLoadStatus] = useState('Preparing 3D assets...');
   const [isLoaded, setIsLoaded] = useState(false);
 
   const [activeSection, setActiveSection] = useState<'about' | 'works' | null>(null);
