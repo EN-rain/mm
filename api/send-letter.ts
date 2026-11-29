@@ -11,7 +11,7 @@ const RATE_MAX_REQUESTS = 5;
 const rateBuckets = new Map<string, number[]>();
 
 export function validateDiscordWebhookUrl(rawUrl: string): URL | null {
-  const trimmed = rawUrl.trim();
+  const trimmed = rawUrl.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
@@ -54,10 +54,17 @@ function jsonResponse(payload: Record<string, unknown>, status: number): Respons
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const webhookUrl = validateDiscordWebhookUrl(process.env.DISCORD_WEBHOOK_URL || '');
-  if (!webhookUrl) {
+  const rawWebhook = (process.env.DISCORD_WEBHOOK_URL || '').trim();
+  if (!rawWebhook) {
     return jsonResponse(
       { error: 'Letter delivery is not configured yet (missing DISCORD_WEBHOOK_URL on server).' },
+      503,
+    );
+  }
+  const webhookUrl = validateDiscordWebhookUrl(rawWebhook);
+  if (!webhookUrl) {
+    return jsonResponse(
+      { error: 'Server DISCORD_WEBHOOK_URL is invalid. Expected a Discord HTTPS webhook URL.' },
       503,
     );
   }
@@ -108,13 +115,16 @@ export async function POST(request: Request): Promise<Response> {
     ],
   };
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
   try {
     const upstream = await fetch(webhookUrl.toString(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(discordPayload),
-      signal: AbortSignal.timeout(8000),
+      signal: controller.signal,
     });
+    await upstream.body?.cancel().catch(() => {});
     if (!upstream.ok) {
       return jsonResponse(
         { error: 'Could not deliver letter to Discord webhook right now. Please try again.' },
@@ -126,6 +136,8 @@ export async function POST(request: Request): Promise<Response> {
       { error: 'Could not deliver letter to Discord webhook right now. Please try again.' },
       502,
     );
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   return jsonResponse({ ok: true }, 200);

@@ -13,6 +13,12 @@ test('validateDiscordWebhookUrl accepts valid Discord HTTPS webhook URLs', () =>
     'https://discordapp.com/api/v10/webhooks/9876543210/token_value-99',
   );
   assert.ok(legacyHost);
+
+  const quoted = validateDiscordWebhookUrl(
+    '"https://discord.com/api/webhooks/123456789012345678/abcDEF_123-xyz.456"',
+  );
+  assert.ok(quoted);
+  assert.equal(quoted.hostname, 'discord.com');
 });
 
 test('validateDiscordWebhookUrl rejects non-HTTPS, non-Discord, or invalid webhook paths', () => {

@@ -7,26 +7,35 @@ interface ContactsModalProps {
   onLetterSent?: () => void;
 }
 
+type SendState = 'idle' | 'sending' | 'sent';
+
 export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProps) {
   const [fromField, setFromField] = useState('');
   const [message, setMessage] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const [sendState, setSendState] = useState<SendState>('idle');
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const fromInputRef = useRef<HTMLInputElement | null>(null);
   const closeTimerRef = useRef<number>(0);
+  const activeRequestRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (open) {
       window.clearTimeout(closeTimerRef.current);
-      setSubmitting(false);
+      activeRequestRef.current?.abort();
+      activeRequestRef.current = null;
+      setSendState('idle');
       setStatusNote(null);
       const timer = window.setTimeout(() => {
         fromInputRef.current?.focus();
       }, 60);
-      return () => window.clearTimeout(timer);
+      return () => {
+        window.clearTimeout(timer);
+      };
     }
     return () => {
       window.clearTimeout(closeTimerRef.current);
+      activeRequestRef.current?.abort();
+      activeRequestRef.current = null;
     };
   }, [open]);
 
@@ -36,9 +45,11 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
 
   const resetAndClose = () => {
     window.clearTimeout(closeTimerRef.current);
+    activeRequestRef.current?.abort();
+    activeRequestRef.current = null;
     setFromField('');
     setMessage('');
-    setSubmitting(false);
+    setSendState('idle');
     setStatusNote(null);
     onClose();
   };
@@ -47,10 +58,18 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
     e.preventDefault();
     const sender = fromField.trim();
     const bodyText = message.trim();
-    if (!sender || !bodyText || submitting) return;
+    if (!sender || !bodyText || sendState !== 'idle') return;
 
-    setSubmitting(true);
+    setSendState('sending');
     setStatusNote(null);
+
+    const controller = new AbortController();
+    activeRequestRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 12000);
 
     try {
       const res = await fetch('/api/send-letter', {
@@ -63,6 +82,7 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
           from: sender,
           message: bodyText,
         }),
+        signal: controller.signal,
       });
 
       const result = (await res.json().catch(() => null)) as
@@ -70,20 +90,39 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
         | null;
 
       if (!res.ok || !result?.ok) {
-        throw new Error(result?.error || 'Could not send right now. Please try again.');
+        throw new Error(result?.error || `Could not send right now (HTTP ${res.status}).`);
       }
 
-      onLetterSent?.();
+      setSendState('sent');
       setStatusNote('Letter sent.');
+      try {
+        onLetterSent?.();
+      } catch {
+        // Ignore toast errors
+      }
       closeTimerRef.current = window.setTimeout(() => {
         resetAndClose();
-      }, 1100);
+      }, 900);
     } catch (err) {
-      setSubmitting(false);
-      const errMsg = err instanceof Error ? err.message : '';
-      setStatusNote(errMsg || 'Could not send right now. Please try again.');
+      setSendState('idle');
+      if (timedOut) {
+        setStatusNote('Request timed out. Please try again.');
+      } else if (err instanceof DOMException && err.name === 'AbortError') {
+        setStatusNote(null);
+      } else {
+        const errMsg = err instanceof Error ? err.message : '';
+        setStatusNote(errMsg || 'Could not send right now. Please try again.');
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (activeRequestRef.current === controller) {
+        activeRequestRef.current = null;
+      }
     }
   };
+
+  const buttonLabel =
+    sendState === 'sending' ? 'Sending...' : sendState === 'sent' ? 'Sent' : 'Send';
 
   return (
     <div
@@ -95,7 +134,7 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
       onPointerUp={stopProp}
       onWheel={stopProp}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) resetAndClose();
       }}
       className={`fixed inset-0 z-50 flex items-center justify-center bg-[#1c101a]/45 p-4 backdrop-blur-[2px] transition-opacity duration-150 sm:p-6 ${
         open
@@ -119,7 +158,7 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
           <button
             type="button"
             aria-label="Close letter prompt"
-            onClick={onClose}
+            onClick={resetAndClose}
             className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-[8px] text-[18px] leading-none text-[#7a6073] transition-colors hover:bg-[#241421]/8 hover:text-[#241421]"
           >
             &times;
@@ -182,10 +221,10 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
           <div className="mt-4 flex items-center justify-end">
             <button
               type="submit"
-              disabled={submitting}
+              disabled={sendState !== 'idle'}
               className="cursor-pointer rounded-[10px] bg-[#261523] px-6 py-2.5 text-[13.5px] font-medium text-[#faf6f2] transition-colors hover:bg-[#3c2137] disabled:opacity-60"
             >
-              {submitting ? 'Sending...' : 'Send'}
+              {buttonLabel}
             </button>
           </div>
 
