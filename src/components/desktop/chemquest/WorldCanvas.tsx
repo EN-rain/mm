@@ -379,6 +379,8 @@ export function WorldCanvas({
     walkTime: 0,
     targetX: null as number | null,
     targetY: null as number | null,
+    pendingAction: null as 'wiz' | 'shelf' | null,
+    stuckFrames: 0,
     doorCooldown: 0.7,
     // NavArrow idle timer & alpha/glide state (exact nav_arrow.gd)
     idleTime: 2.0, // start visible immediately on spawn
@@ -487,6 +489,8 @@ export function WorldCanvas({
       walkTime: 0,
       targetX: null,
       targetY: null,
+      pendingAction: null,
+      stuckFrames: 0,
       doorCooldown: 0.75,
       idleTime: 2.0, // show NavArrow immediately on spawn
       arrowAlpha: 1.0,
@@ -573,6 +577,7 @@ export function WorldCanvas({
         keysRef.current.add(k);
         playerRef.current.targetX = null;
         playerRef.current.targetY = null;
+        playerRef.current.pendingAction = null;
       } else if (k === 'f' || k === 'e' || k === 'enter' || k === ' ') {
         e.preventDefault();
         e.stopPropagation();
@@ -673,6 +678,8 @@ export function WorldCanvas({
           const stepY = (dy * totalMove) / steps;
 
           const colRadius = 18;
+          const prevX = p.x;
+          const prevY = p.y;
           for (let s = 0; s < steps; s++) {
             const [nx, ny] = resolvePolygonCollisions(
               p.x + stepX,
@@ -682,6 +689,21 @@ export function WorldCanvas({
             );
             p.x = nx;
             p.y = ny;
+          }
+
+          // If click-to-walk is blocked against a wall or doorway, stop after a few frames
+          if (p.targetX !== null && p.targetY !== null) {
+            if (Math.hypot(p.x - prevX, p.y - prevY) < 0.35) {
+              p.stuckFrames += 1;
+              if (p.stuckFrames > 10) {
+                p.targetX = null;
+                p.targetY = null;
+                p.pendingAction = null;
+                p.stuckFrames = 0;
+              }
+            } else {
+              p.stuckFrames = 0;
+            }
           }
 
           // Hard safety clamp within world bounds
@@ -729,42 +751,79 @@ export function WorldCanvas({
           emitPos({ x: p.x, y: p.y });
         }
 
-        // Exact Godot Area2D walk-into-door transitions (building_one_entry.gd & go_back.gd)
+        // Exact Godot Area2D walk-into-door transitions (building_one_entry.gd, building_two_entry.gd & go_back.gd)
+        // Note: In Godot, Area2D.body_entered checks overlap between the Area2D rect and the player's
+        // CollisionShape2D (half-height ~18px). Because the Hometown doorway collision wall sits at y≈1653.5
+        // and BuildingOneEntry bottom edge is y=1658.8, the player center stops at y≈1671.5 when hitting the door.
+        // Including the player's collision radius pad (32px) triggers automatic house entry immediately on contact!
         if (!blocked && p.doorCooldown <= 0) {
           if (curMap === 'hometown') {
             const b1Entry = bundle.hometown.areas.BuildingOneEntry;
-            if (b1Entry && pointInArea(p.x, p.y, b1Entry, 0)) {
+            if (b1Entry && pointInArea(p.x, p.y, b1Entry, 32)) {
               p.doorCooldown = 1.0;
+              p.targetX = null;
+              p.targetY = null;
+              p.pendingAction = null;
               enterHouse();
+            } else {
+              const b2Entry = bundle.hometown.areas.BuildingTwoEntry;
+              if (b2Entry && pointInArea(p.x, p.y, b2Entry, 32)) {
+                p.doorCooldown = 1.2;
+                p.targetX = null;
+                p.targetY = null;
+                propsRef.current.onShowNotice(
+                  'Blacksmith unlocks after Uncle Wiz’s lessons (Full ChemQuest).',
+                );
+              }
             }
           } else {
             const goBack = bundle.building1.areas.GoBack;
-            if (goBack && pointInArea(p.x, p.y, goBack, 0)) {
+            if (goBack && pointInArea(p.x, p.y, goBack, 24)) {
               p.doorCooldown = 1.0;
+              p.targetX = null;
+              p.targetY = null;
+              p.pendingAction = null;
               exitHouse();
             }
           }
         }
 
-        // Check if near an interactable (for subtle interact button highlight)
+        // Check click-to-interact arrival in building_one
+        if (!blocked && curMap === 'building_one' && p.pendingAction) {
+          const wizPos = bundle.building1.wizPos ?? [1206, 511];
+          const shelfArea = bundle.building1.areas.LevelOne;
+          if (p.pendingAction === 'wiz' && Math.hypot(p.x - wizPos[0], p.y - wizPos[1]) < 150) {
+            p.pendingAction = null;
+            p.targetX = null;
+            p.targetY = null;
+            propsRef.current.onInteractWiz();
+          } else if (
+            p.pendingAction === 'shelf' &&
+            shelfArea &&
+            pointInArea(p.x, p.y, shelfArea, 65)
+          ) {
+            p.pendingAction = null;
+            p.targetX = null;
+            p.targetY = null;
+            if (curQuest === 'find_wiz') {
+              propsRef.current.onShowNotice('Talk to Uncle Wiz first!');
+            } else {
+              propsRef.current.onInteractBookshelf();
+            }
+          }
+        }
+
+        // Exact Godot %interact button visibility (wiz.gd & building_one.gd):
+        // Only shown in building_one when inside Uncle Wiz's Area2D or LevelOne Area2D (after find_wiz)
         let isNear = false;
-        if (!blocked) {
-          if (curMap === 'hometown') {
-            const b1Entry = bundle.hometown.areas.BuildingOneEntry;
-            if (b1Entry && pointInArea(p.x, p.y, b1Entry, 75)) {
-              isNear = true;
-            }
-          } else {
-            const wizPos = bundle.building1.wizPos ?? [1206, 511];
-            const shelfArea = bundle.building1.areas.LevelOne;
-            const goBackArea = bundle.building1.areas.GoBack;
-            if (
-              Math.hypot(p.x - wizPos[0], p.y - wizPos[1]) < 155 ||
-              (shelfArea && pointInArea(p.x, p.y, shelfArea, 60)) ||
-              (goBackArea && pointInArea(p.x, p.y, goBackArea, 45))
-            ) {
-              isNear = true;
-            }
+        if (!blocked && curMap === 'building_one') {
+          const wizPos = bundle.building1.wizPos ?? [1206, 511];
+          const shelfArea = bundle.building1.areas.LevelOne;
+          if (
+            Math.hypot(p.x - wizPos[0], p.y - wizPos[1]) < 155 ||
+            (curQuest !== 'find_wiz' && shelfArea && pointInArea(p.x, p.y, shelfArea, 60))
+          ) {
+            isNear = true;
           }
         }
         setNearInteractable((prev) => (prev === isNear ? prev : isNear));
@@ -838,11 +897,21 @@ export function WorldCanvas({
             ctx.textAlign = 'center';
             ctx.lineWidth = 8;
             ctx.strokeStyle = '#000000';
-            if (curQuest === 'find_wiz' || curQuest === 'after_book1') {
+            if (
+              curQuest === 'find_wiz' ||
+              curQuest === 'after_book1' ||
+              curQuest === 'after_book2' ||
+              curQuest === 'after_book3'
+            ) {
               ctx.strokeText('?', wizPos[0], wizPos[1] - 80 + bob);
               ctx.fillStyle = '#00f6ff';
               ctx.fillText('?', wizPos[0], wizPos[1] - 80 + bob);
-            } else if (curQuest === 'read_books' || curQuest === 'finish_book1') {
+            } else if (
+              curQuest === 'read_books' ||
+              curQuest === 'finish_book1' ||
+              curQuest === 'finish_book2' ||
+              curQuest === 'finish_book3'
+            ) {
               const shelf = bundle.building1.areas.LevelOne;
               if (shelf) {
                 ctx.strokeText('?', shelf.cx, shelf.cy - 135 + bob);
@@ -891,7 +960,12 @@ export function WorldCanvas({
               goalY = b1.cy;
             }
           } else if (curMap === 'building_one' && curQuest !== 'demo_done') {
-            if (curQuest === 'read_books' || curQuest === 'finish_book1') {
+            if (
+              curQuest === 'read_books' ||
+              curQuest === 'finish_book1' ||
+              curQuest === 'finish_book2' ||
+              curQuest === 'finish_book3'
+            ) {
               const shelf = bundle.building1.areas.LevelOne;
               if (shelf) {
                 goalX = shelf.cx;
@@ -983,28 +1057,29 @@ export function WorldCanvas({
     const wx = cam.x + (sx - VIEW_W * 0.5) / cameraZoom;
     const wy = cam.y + (sy - VIEW_H * 0.5) / cameraZoom;
 
-    // If clicking directly on Wiz or Bookshelf while already nearby, interact immediately
+    // If clicking on Wiz or Bookshelf, interact immediately if nearby, or walk there and interact on arrival
+    playerRef.current.pendingAction = null;
+    playerRef.current.stuckFrames = 0;
     if (mapId === 'building_one') {
       const wizPos = bundle.building1.wizPos ?? [1206, 511];
-      if (
-        Math.hypot(wx - wizPos[0], wy - wizPos[1]) < 95 &&
-        Math.hypot(playerRef.current.x - wizPos[0], playerRef.current.y - wizPos[1]) < 175
-      ) {
-        onInteractWiz();
-        return;
+      if (Math.hypot(wx - wizPos[0], wy - wizPos[1]) < 105) {
+        if (Math.hypot(playerRef.current.x - wizPos[0], playerRef.current.y - wizPos[1]) < 165) {
+          onInteractWiz();
+          return;
+        }
+        playerRef.current.pendingAction = 'wiz';
       }
       const shelf = bundle.building1.areas.LevelOne;
-      if (
-        shelf &&
-        pointInArea(wx, wy, shelf, 60) &&
-        pointInArea(playerRef.current.x, playerRef.current.y, shelf, 80)
-      ) {
-        if (questId === 'find_wiz') {
-          onShowNotice('Talk to Uncle Wiz first!');
-        } else {
-          onInteractBookshelf();
+      if (shelf && pointInArea(wx, wy, shelf, 65)) {
+        if (pointInArea(playerRef.current.x, playerRef.current.y, shelf, 75)) {
+          if (questId === 'find_wiz') {
+            onShowNotice('Talk to Uncle Wiz first!');
+          } else {
+            onInteractBookshelf();
+          }
+          return;
         }
-        return;
+        playerRef.current.pendingAction = 'shelf';
       }
     }
 
@@ -1099,20 +1174,82 @@ export function WorldCanvas({
         </div>
       )}
 
-      {/* Mobile on-screen controls (D-Pad / VirtualJoystick / touch interact) are hidden in Desktop mode */}
-      {false && !modalBlocked && (
+      {/* On-screen mobile D-Pad / VirtualJoystick hidden on desktop (exact hometown.tscn: Buttons.visible = false, VirtualJoystick.visible = false) */}
+      {!modalBlocked && (
         <>
-          {controlScheme === 'arrows' ? (
+          {false && (controlScheme === 'arrows' ? (
             <div
-              className="absolute bottom-4 left-5 z-20 h-32 w-36 select-none"
+              className="absolute bottom-3 left-4 z-20 h-28 w-28 select-none opacity-85 transition-opacity hover:opacity-100"
               onClick={(e) => e.stopPropagation()}
             >
               <button
                 type="button"
                 onPointerDown={() => handleDpadPress('up')}
                 onPointerUp={() => handleDpadRelease('up')}
-                className="absolute top-0 left-1/2 -translate-x-1/2 p-1"
-              />
+                onPointerLeave={() => handleDpadRelease('up')}
+                onPointerCancel={() => handleDpadRelease('up')}
+                className="absolute top-0 left-1/2 -translate-x-1/2 p-0.5 active:scale-90"
+                title="Move Up (W / Up)"
+              >
+                <img
+                  src="/assets/chemquest/world/up.png"
+                  alt="Up"
+                  draggable={false}
+                  className="h-9 w-9 object-contain"
+                  style={{ imageRendering: 'pixelated' }}
+                />
+              </button>
+              <button
+                type="button"
+                onPointerDown={() => handleDpadPress('down')}
+                onPointerUp={() => handleDpadRelease('down')}
+                onPointerLeave={() => handleDpadRelease('down')}
+                onPointerCancel={() => handleDpadRelease('down')}
+                className="absolute bottom-0 left-1/2 -translate-x-1/2 p-0.5 active:scale-90"
+                title="Move Down (S / Down)"
+              >
+                <img
+                  src="/assets/chemquest/world/down.png"
+                  alt="Down"
+                  draggable={false}
+                  className="h-9 w-9 object-contain"
+                  style={{ imageRendering: 'pixelated' }}
+                />
+              </button>
+              <button
+                type="button"
+                onPointerDown={() => handleDpadPress('left')}
+                onPointerUp={() => handleDpadRelease('left')}
+                onPointerLeave={() => handleDpadRelease('left')}
+                onPointerCancel={() => handleDpadRelease('left')}
+                className="absolute top-1/2 left-0 -translate-y-1/2 p-0.5 active:scale-90"
+                title="Move Left (A / Left)"
+              >
+                <img
+                  src="/assets/chemquest/world/left.png"
+                  alt="Left"
+                  draggable={false}
+                  className="h-9 w-9 object-contain"
+                  style={{ imageRendering: 'pixelated' }}
+                />
+              </button>
+              <button
+                type="button"
+                onPointerDown={() => handleDpadPress('right')}
+                onPointerUp={() => handleDpadRelease('right')}
+                onPointerLeave={() => handleDpadRelease('right')}
+                onPointerCancel={() => handleDpadRelease('right')}
+                className="absolute top-1/2 right-0 -translate-y-1/2 p-0.5 active:scale-90"
+                title="Move Right (D / Right)"
+              >
+                <img
+                  src="/assets/chemquest/world/right.png"
+                  alt="Right"
+                  draggable={false}
+                  className="h-9 w-9 object-contain"
+                  style={{ imageRendering: 'pixelated' }}
+                />
+              </button>
             </div>
           ) : (
             <div
@@ -1120,11 +1257,40 @@ export function WorldCanvas({
               onPointerMove={handleJoyMove}
               onPointerUp={handleJoyUp}
               onPointerCancel={handleJoyUp}
+              onClick={(e) => e.stopPropagation()}
+              title="Drag Virtual Joystick to move"
+              className="absolute bottom-4 left-5 z-20 flex h-24 w-24 cursor-grab touch-none items-center justify-center rounded-full border-2 border-white/35 bg-black/45 shadow-lg backdrop-blur-xs select-none active:cursor-grabbing"
             >
-              <div style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }} />
+              <div
+                style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }}
+                className={`h-10 w-10 rounded-full border-2 transition-colors ${
+                  joyKnob.active
+                    ? 'border-amber-200 bg-amber-400/80 shadow-[0_0_12px_rgba(251,191,36,0.7)]'
+                    : 'border-white/60 bg-white/35'
+                }`}
+              />
             </div>
+          ))}
+
+          {nearInteractable && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                triggerNearestInteraction();
+              }}
+              title="Interact (F / E / Space)"
+              className="absolute right-5 bottom-4 z-20 flex h-16 w-16 items-center justify-center transition hover:scale-110 active:scale-90"
+            >
+              <img
+                src="/assets/chemquest/world/interact.png"
+                alt="Interact"
+                draggable={false}
+                className="h-full w-full object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)]"
+                style={{ imageRendering: 'pixelated' }}
+              />
+            </button>
           )}
-          {nearInteractable && <span />}
         </>
       )}
     </div>

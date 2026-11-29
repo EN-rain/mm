@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import { linearHex } from './colorUtils';
 import type { DesktopSyncedState, MonitorViewportRect } from '../types/scene';
 import { DESKTOP_APPS, type DesktopAppId } from '../components/desktop/types';
+import { bedroomAudio } from './bedroomAudio';
 import {
   createInitialDesktopSyncedState,
   DESKTOP_FONT_STACK,
+  DESKTOP_WALLPAPER_URL,
   DESKTOP_WORKAREA_H,
   formatDesktopClock,
   MONITOR_TASKBAR_H,
@@ -18,6 +20,8 @@ export { MONITOR_TASKBAR_H, MONITOR_VIRTUAL_H, MONITOR_VIRTUAL_W };
 export interface MonitorOSController {
   worksCamPos: THREE.Vector3;
   worksCamTarget: THREE.Vector3;
+  mobileWorksCamPos: THREE.Vector3;
+  mobileWorksCamTarget: THREE.Vector3;
   update: (nowSec: number) => void;
   setActiveApp: (appId: DesktopAppId | null) => void;
   syncDesktopState: (state: DesktopSyncedState) => void;
@@ -120,6 +124,16 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
   const worksCamTarget = scrWorldCenter.clone();
   const worksCamPos = scrWorldCenter.clone().addScaledVector(scrNormal, 0.425);
 
+  // Mobile-only Works framing centered perpendicularly over the 2x3 app icons cluster
+  // (virtual icons span x: 24..244, y: 24..344 inside 1024x620 -> center (134, 184))
+  const mobileIconOffsetRight = ((134 - MONITOR_VIRTUAL_W * 0.5) / MONITOR_VIRTUAL_W) * scrW + 0.005;
+  const mobileIconOffsetUp = ((MONITOR_VIRTUAL_H * 0.5 - 184) / MONITOR_VIRTUAL_H) * scrH - 0.012;
+  const mobileWorksCamTarget = scrWorldCenter
+    .clone()
+    .addScaledVector(scrRight, mobileIconOffsetRight)
+    .addScaledVector(scrUp, mobileIconOffsetUp);
+  const mobileWorksCamPos = mobileWorksCamTarget.clone().addScaledVector(scrNormal, 0.34);
+
   // Precompute the 4 world-space screen corners for pixel-exact HTML overlay projection
   const cornerTL = scrWorldCenter
     .clone()
@@ -221,9 +235,15 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
   }
 
   let wallpaperCache: HTMLCanvasElement | null = null;
+  const wallpaperImg = new Image();
+  wallpaperImg.onload = () => {
+    wallpaperCache = null;
+    drawMonitorOS();
+  };
+  wallpaperImg.src = DESKTOP_WALLPAPER_URL;
 
-  function drawLinuxDesktopWallpaper() {
-    // Clean flat geometric Linux (GNOME Adwaita Dark / Arch) vector facets — cached once at 2x Retina
+  function drawDesktopWallpaper() {
+    // Minimalistic pastel plum-rose layered silk wallpaper cached at 2x Retina
     const h = MONITOR_VIRTUAL_H - MONITOR_TASKBAR_H;
     if (!wallpaperCache) {
       wallpaperCache = document.createElement('canvas');
@@ -232,30 +252,36 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       const wctx = wallpaperCache.getContext('2d');
       if (wctx) {
         wctx.setTransform(DPR_SCALE, 0, 0, DPR_SCALE, 0, 0);
-        const wFillPoly = (pts: Array<[number, number]>, color: string) => {
-          wctx.fillStyle = color;
-          wctx.beginPath();
-          wctx.moveTo(pts[0][0], pts[0][1]);
-          for (let i = 1; i < pts.length; i++) {
-            wctx.lineTo(pts[i][0], pts[i][1]);
-          }
-          wctx.closePath();
-          wctx.fill();
-        };
-        wFillPoly([[0, 0], [1024, 0], [1024, h], [0, h]], '#1b1f27');
-        wFillPoly([[0, 0], [680, 0], [410, h], [0, h]], '#20252f');
-        wFillPoly([[680, 0], [1024, 0], [1024, 390], [490, 260]], '#252b37');
-        wFillPoly([[490, 260], [1024, 390], [1024, h], [340, h]], '#181c24');
-        wFillPoly([[210, 0], [680, 0], [490, 260], [120, 175]], '#28303d');
-        wFillPoly([[0, 190], [490, 260], [340, h], [0, h]], '#1d222b');
-        wFillPoly([[490, 260], [820, 140], [1024, 390]], '#2c3442');
-        wFillPoly([[340, h], [490, 260], [735, h]], '#222832');
+        const bgGrad = wctx.createLinearGradient(0, 0, MONITOR_VIRTUAL_W, h);
+        bgGrad.addColorStop(0, '#38273e');
+        bgGrad.addColorStop(0.55, '#7c5674');
+        bgGrad.addColorStop(1, '#cfa3b6');
+        wctx.fillStyle = bgGrad;
+        wctx.fillRect(0, 0, MONITOR_VIRTUAL_W, h);
+
+        if (wallpaperImg.complete && wallpaperImg.naturalWidth > 0) {
+          const scale = Math.max(
+            MONITOR_VIRTUAL_W / wallpaperImg.naturalWidth,
+            h / wallpaperImg.naturalHeight,
+          );
+          const dw = wallpaperImg.naturalWidth * scale;
+          const dh = wallpaperImg.naturalHeight * scale;
+          const dx = (MONITOR_VIRTUAL_W - dw) * 0.5;
+          const dy = (h - dh) * 0.5;
+          wctx.drawImage(wallpaperImg, dx, dy, dw, dh);
+        }
+
+        const scrim = wctx.createLinearGradient(0, 0, MONITOR_VIRTUAL_W * 0.45, 0);
+        scrim.addColorStop(0, 'rgba(35, 23, 41, 0.25)');
+        scrim.addColorStop(1, 'rgba(35, 23, 41, 0)');
+        wctx.fillStyle = scrim;
+        wctx.fillRect(0, 0, MONITOR_VIRTUAL_W, h);
       }
     }
     if (wallpaperCache) {
       mctx.drawImage(wallpaperCache, 0, 0, MONITOR_VIRTUAL_W, h);
     } else {
-      fillPoly([[0, 0], [1024, 0], [1024, h], [0, h]], '#1b1f27');
+      fillPoly([[0, 0], [1024, 0], [1024, h], [0, h]], '#38273e');
     }
   }
 
@@ -331,8 +357,8 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     mctx.save();
     mctx.setTransform(DPR_SCALE, 0, 0, DPR_SCALE, 0, 0);
 
-    // 1. Clean Linux geometric dark wallpaper (exact 1024x576 above taskbar)
-    drawLinuxDesktopWallpaper();
+    // 1. Anime twilight desktop wallpaper (exact 1024x576 above taskbar)
+    drawDesktopWallpaper();
 
     // 2. Application Icons on desktop
     for (let i = 0; i < DESKTOP_APPS.length; i++) {
@@ -370,6 +396,253 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       mctx.shadowOffsetY = 1;
       mctx.fillStyle = '#f4f4f5';
       mctx.fillText(app.shortLabel, r.x + r.w * 0.5, r.y + 67);
+      mctx.restore();
+    }
+
+    // 2b. Bottom-right 3D Speaker Music Player Widget mirror (1:1 visual parity with DesktopMusicWidget)
+    {
+      const snap = bedroomAudio.getMusicSnapshot();
+      const formatWidgetTime = (sec: number): string => {
+        if (!Number.isFinite(sec) || sec <= 0) return '0:00';
+        const total = Math.floor(sec);
+        const mins = Math.floor(total / 60);
+        const rem = total % 60;
+        return `${mins}:${String(rem).padStart(2, '0')}`;
+      };
+
+      const ww = 248;
+      const wh = 178;
+      const wx = MONITOR_VIRTUAL_W - ww - 24;
+      const wy = DESKTOP_WORKAREA_H - wh - 18;
+      const padX = wx + 14;
+      const innerW = ww - 28;
+
+      mctx.save();
+      roundRectPath(mctx, wx, wy, ww, wh, 12);
+      mctx.fillStyle = 'rgba(20, 24, 33, 0.92)';
+      mctx.fill();
+      mctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+      mctx.lineWidth = 1;
+      mctx.stroke();
+
+      // Header: vinyl emblem (40x40) + title/mood + 3 EQ bars
+      const vx = padX + 20;
+      const vy = wy + 32;
+      mctx.beginPath();
+      mctx.arc(vx, vy, 20, 0, Math.PI * 2);
+      mctx.fillStyle = '#0e1118';
+      mctx.fill();
+      mctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+      mctx.lineWidth = 1;
+      mctx.stroke();
+
+      mctx.beginPath();
+      mctx.arc(vx, vy, 14.5, 0, Math.PI * 2);
+      mctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+      mctx.stroke();
+
+      mctx.beginPath();
+      mctx.arc(vx, vy, 10.5, 0, Math.PI * 2);
+      mctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      mctx.stroke();
+
+      mctx.beginPath();
+      mctx.arc(vx, vy, 7, 0, Math.PI * 2);
+      mctx.fillStyle = '#c97b96';
+      mctx.fill();
+
+      mctx.beginPath();
+      mctx.arc(vx, vy, 2, 0, Math.PI * 2);
+      mctx.fillStyle = '#141821';
+      mctx.fill();
+
+      // Title & mood · track/total
+      mctx.fillStyle = '#f4f4f5';
+      mctx.font = `600 12.5px ${DESKTOP_FONT_STACK}`;
+      mctx.textAlign = 'left';
+      mctx.textBaseline = 'top';
+      const titleText =
+        snap.track.title.length > 20 ? `${snap.track.title.slice(0, 19)}…` : snap.track.title;
+      mctx.fillText(titleText, padX + 52, wy + 16);
+
+      mctx.fillStyle = '#a1a1aa';
+      mctx.font = `500 10.5px ${DESKTOP_FONT_STACK}`;
+      mctx.fillText(
+        `${snap.track.mood} · ${snap.trackIndex + 1}/${snap.trackCount}`,
+        padX + 52,
+        wy + 34,
+      );
+
+      // 3-bar level indicator
+      const eqX = wx + ww - 28;
+      const eqBottom = wy + 40;
+      const eqHeights = snap.isPlaying ? [12, 16, 10] : [4, 6, 4];
+      mctx.fillStyle = snap.isPlaying ? 'rgba(226, 154, 181, 0.9)' : 'rgba(226, 154, 181, 0.36)';
+      for (let b = 0; b < 3; b++) {
+        roundRectPath(mctx, eqX + b * 5.2, eqBottom - eqHeights[b], 2.5, eqHeights[b], 1.2);
+        mctx.fill();
+      }
+
+      // Seek bar + timestamps
+      const barY = wy + 68;
+      const ratio =
+        snap.duration > 0 ? Math.min(1, Math.max(0, snap.currentTime / snap.duration)) : 0;
+      roundRectPath(mctx, padX, barY, innerW, 3, 1.5);
+      mctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+      mctx.fill();
+      if (ratio > 0.005) {
+        roundRectPath(mctx, padX, barY, Math.max(4, innerW * ratio), 3, 1.5);
+        mctx.fillStyle = '#e29ab5';
+        mctx.fill();
+      }
+
+      mctx.font = '500 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      mctx.fillStyle = '#a1a1aa';
+      mctx.textAlign = 'left';
+      mctx.fillText(formatWidgetTime(snap.currentTime), padX, wy + 76);
+      mctx.textAlign = 'right';
+      mctx.fillText(
+        snap.duration > 0 ? formatWidgetTime(snap.duration) : '--:--',
+        padX + innerW,
+        wy + 76,
+      );
+      mctx.textAlign = 'left';
+
+      // Transport controls: Shuffle · Prev · Play/Pause · Next  |  Mute + Volume slider
+      const ctrlY = wy + 111;
+
+      // Shuffle button (highlighted pill when shuffled)
+      const shufCx = padX + 14;
+      if (snap.isShuffled) {
+        roundRectPath(mctx, shufCx - 14, ctrlY - 14, 28, 28, 6);
+        mctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+        mctx.fill();
+      }
+      mctx.strokeStyle = snap.isShuffled ? '#e29ab5' : '#a1a1aa';
+      mctx.lineWidth = 1.4;
+      mctx.lineCap = 'round';
+      mctx.lineJoin = 'round';
+      mctx.beginPath();
+      mctx.moveTo(shufCx - 5, ctrlY - 3.5);
+      mctx.lineTo(shufCx + 5, ctrlY + 3.5);
+      mctx.moveTo(shufCx - 5, ctrlY + 3.5);
+      mctx.lineTo(shufCx + 5, ctrlY - 3.5);
+      mctx.moveTo(shufCx + 2.5, ctrlY - 3.5);
+      mctx.lineTo(shufCx + 5.5, ctrlY - 3.5);
+      mctx.lineTo(shufCx + 5.5, ctrlY - 0.5);
+      mctx.moveTo(shufCx + 2.5, ctrlY + 3.5);
+      mctx.lineTo(shufCx + 5.5, ctrlY + 3.5);
+      mctx.lineTo(shufCx + 5.5, ctrlY + 0.5);
+      mctx.stroke();
+
+      // Previous track (SkipBack)
+      const prevCx = padX + 43;
+      mctx.fillStyle = '#d4d4d8';
+      mctx.fillRect(prevCx - 5, ctrlY - 4.5, 1.8, 9);
+      mctx.beginPath();
+      mctx.moveTo(prevCx + 4.5, ctrlY - 4.5);
+      mctx.lineTo(prevCx - 2, ctrlY);
+      mctx.lineTo(prevCx + 4.5, ctrlY + 4.5);
+      mctx.closePath();
+      mctx.fill();
+
+      // Play / Pause circle
+      const playCx = padX + 74;
+      mctx.beginPath();
+      mctx.arc(playCx, ctrlY, 15.5, 0, Math.PI * 2);
+      mctx.fillStyle = '#f4f4f5';
+      mctx.fill();
+      mctx.fillStyle = '#11141a';
+      if (snap.isPlaying) {
+        mctx.fillRect(playCx - 4, ctrlY - 5, 2.8, 10);
+        mctx.fillRect(playCx + 1.2, ctrlY - 5, 2.8, 10);
+      } else {
+        mctx.beginPath();
+        mctx.moveTo(playCx - 3.5, ctrlY - 5.5);
+        mctx.lineTo(playCx + 5.5, ctrlY);
+        mctx.lineTo(playCx - 3.5, ctrlY + 5.5);
+        mctx.closePath();
+        mctx.fill();
+      }
+
+      // Next track (SkipForward)
+      const nextCx = padX + 105;
+      mctx.fillStyle = '#d4d4d8';
+      mctx.beginPath();
+      mctx.moveTo(nextCx - 4.5, ctrlY - 4.5);
+      mctx.lineTo(nextCx + 2, ctrlY);
+      mctx.lineTo(nextCx - 4.5, ctrlY + 4.5);
+      mctx.closePath();
+      mctx.fill();
+      mctx.fillRect(nextCx + 3.2, ctrlY - 4.5, 1.8, 9);
+
+      // Volume speaker icon + 58px slider
+      const spkX = padX + 140;
+      mctx.fillStyle = '#a1a1aa';
+      mctx.beginPath();
+      mctx.moveTo(spkX, ctrlY - 2);
+      mctx.lineTo(spkX + 3, ctrlY - 2);
+      mctx.lineTo(spkX + 6.5, ctrlY - 5);
+      mctx.lineTo(spkX + 6.5, ctrlY + 5);
+      mctx.lineTo(spkX + 3, ctrlY + 2);
+      mctx.lineTo(spkX, ctrlY + 2);
+      mctx.closePath();
+      mctx.fill();
+      mctx.strokeStyle = '#a1a1aa';
+      mctx.lineWidth = 1.3;
+      if (snap.isMuted || snap.volume <= 0.01) {
+        mctx.beginPath();
+        mctx.moveTo(spkX + 8.5, ctrlY - 2.5);
+        mctx.lineTo(spkX + 12, ctrlY + 2.5);
+        mctx.moveTo(spkX + 12, ctrlY - 2.5);
+        mctx.lineTo(spkX + 8.5, ctrlY + 2.5);
+        mctx.stroke();
+      } else {
+        mctx.beginPath();
+        mctx.arc(spkX + 7.2, ctrlY, 3.2, -0.75, 0.75);
+        mctx.stroke();
+      }
+
+      const vxBar = padX + innerW - 58;
+      const volRatio = snap.isMuted ? 0 : snap.volume;
+      roundRectPath(mctx, vxBar, ctrlY - 1.5, 58, 3, 1.5);
+      mctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+      mctx.fill();
+      if (volRatio > 0.01) {
+        roundRectPath(mctx, vxBar, ctrlY - 1.5, Math.max(3, 58 * volRatio), 3, 1.5);
+        mctx.fillStyle = '#e4e4e7';
+        mctx.fill();
+      }
+
+      // Footer hairline + 3D Desk Speaker label + Tracks pill
+      const footLineY = wy + 138;
+      mctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+      mctx.fillRect(padX, footLineY, innerW, 1);
+
+      // Tiny speaker icon
+      const footY = wy + 148;
+      mctx.strokeStyle = 'rgba(226, 154, 181, 0.9)';
+      mctx.lineWidth = 1.25;
+      roundRectPath(mctx, padX + 1, footY, 9, 11.5, 2);
+      mctx.stroke();
+      mctx.beginPath();
+      mctx.arc(padX + 5.5, footY + 7.2, 2.1, 0, Math.PI * 2);
+      mctx.stroke();
+
+      mctx.fillStyle = '#a1a1aa';
+      mctx.font = `500 10px ${DESKTOP_FONT_STACK}`;
+      mctx.textAlign = 'left';
+      mctx.fillText('3D Desk Speaker', padX + 15, footY + 0.5);
+
+      // Right "Tracks" button with list icon
+      const trkX = padX + innerW;
+      mctx.textAlign = 'right';
+      mctx.fillStyle = '#a1a1aa';
+      mctx.fillText('Tracks', trkX - 4, footY + 0.5);
+      mctx.fillRect(trkX - 50, footY + 2, 7.5, 1.3);
+      mctx.fillRect(trkX - 50, footY + 5.2, 7.5, 1.3);
+      mctx.fillRect(trkX - 50, footY + 8.4, 5.2, 1.3);
+      mctx.textAlign = 'left';
       mctx.restore();
     }
 
@@ -457,6 +730,17 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     iconImages.set(app.id, img);
   }
 
+  let lastMusicCanvasKey = '';
+  const unsubscribeMusic = bedroomAudio.subscribeMusic(() => {
+    const s = bedroomAudio.getMusicSnapshot();
+    const progBucket = s.duration > 0 ? Math.floor((s.currentTime / s.duration) * 48) : 0;
+    const key = `${s.track.id}:${s.isPlaying ? 1 : 0}:${s.isShuffled ? 1 : 0}:${s.isMuted ? 1 : 0}:${Math.round(s.volume * 20)}:${Math.round(s.duration)}:${progBucket}`;
+    if (key !== lastMusicCanvasKey) {
+      lastMusicCanvasKey = key;
+      drawMonitorOS();
+    }
+  });
+
   drawMonitorOS();
 
   const raycaster = new THREE.Raycaster();
@@ -492,6 +776,8 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
   return {
     worksCamPos,
     worksCamTarget,
+    mobileWorksCamPos,
+    mobileWorksCamTarget,
     update(_nowSec: number) {
       const now = new Date();
       const key = `${now.getHours()}:${now.getMinutes()}`;
@@ -608,6 +894,9 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       return idx >= 0;
     },
     dispose() {
+      unsubscribeMusic();
+      wallpaperImg.onload = null;
+      wallpaperCache = null;
       monGeo.dispose();
       monMat.dispose();
       monTex.dispose();

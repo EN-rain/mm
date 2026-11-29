@@ -1,22 +1,46 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { BedroomCanvas } from './components/BedroomCanvas';
 import { LoaderOverlay } from './components/LoaderOverlay';
 import { HudNav } from './components/HudNav';
 import { ExploreCrosshair } from './components/ExploreCrosshair';
-import { ContactsModal } from './components/ContactsModal';
-import { CertificateLightboxModal } from './components/CertificateLightboxModal';
-import { DesktopMonitorOverlay } from './components/DesktopMonitorOverlay';
-import type { DesktopAppId } from './components/desktop/types';
+import { PerfHud } from './components/PerfHud';
+import { useIsMobileViewport } from './hooks/useIsMobileViewport';
+import { isLandscapeGameApp, type DesktopAppId } from './components/desktop/types';
+
+const loadDesktopMonitorOverlay = () => import('./components/DesktopMonitorOverlay');
+const loadMobileProjectPage = () => import('./components/MobileProjectPage');
+const DesktopMonitorOverlay = lazy(() =>
+  loadDesktopMonitorOverlay().then((m) => ({ default: m.DesktopMonitorOverlay })),
+);
+const MobileProjectPage = lazy(() =>
+  loadMobileProjectPage().then((m) => ({ default: m.MobileProjectPage })),
+);
+const ContactsModal = lazy(() =>
+  import('./components/ContactsModal').then((m) => ({ default: m.ContactsModal })),
+);
+const CertificateLightboxModal = lazy(() =>
+  import('./components/CertificateLightboxModal').then((m) => ({
+    default: m.CertificateLightboxModal,
+  })),
+);
+const MobileExploreJoystick = lazy(() =>
+  import('./components/MobileExploreJoystick').then((m) => ({
+    default: m.MobileExploreJoystick,
+  })),
+);
+import { bedroomAudio } from './scene/bedroomAudio';
 import type {
   BedroomSceneHandle,
   CertificatePreviewItem,
   DesktopSyncedState,
   MonitorViewportRect,
   NavSection,
+  PerfMetrics,
 } from './types/scene';
 
 export function App() {
   const sceneRef = useRef<BedroomSceneHandle | null>(null);
+  const isMobile = useIsMobileViewport();
 
   const [loadProgress, setLoadProgress] = useState(12);
   const [loadStatus, setLoadStatus] = useState('Loading scene...');
@@ -34,6 +58,44 @@ export function App() {
 
   const [monitorRect, setMonitorRect] = useState<MonitorViewportRect | null>(null);
   const [activeDesktopApp, setActiveDesktopApp] = useState<DesktopAppId | null>(null);
+  const [hasEnteredWorks, setHasEnteredWorks] = useState(false);
+  const [hasOpenedMobileProject, setHasOpenedMobileProject] = useState(false);
+  const [perfMetrics, setPerfMetrics] = useState<PerfMetrics>({
+    fps: 60,
+    cpu: 0,
+    frameMs: 16.7,
+  });
+
+  // Idle-prefetch Works overlay chunk after the 3D scene finishes loading
+  useEffect(() => {
+    if (!isLoaded) return;
+    const prefetch = () => {
+      if (isMobile) void loadMobileProjectPage();
+      else void loadDesktopMonitorOverlay();
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(prefetch, { timeout: 2500 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const id = window.setTimeout(prefetch, 1200);
+    return () => window.clearTimeout(id);
+  }, [isLoaded, isMobile]);
+
+  useEffect(() => {
+    if (activeSection === 'works' || monitorRect !== null) {
+      setHasEnteredWorks(true);
+    }
+  }, [activeSection, monitorRect]);
+
+  useEffect(() => {
+    if (isMobile && activeDesktopApp !== null) {
+      setHasOpenedMobileProject(true);
+    }
+  }, [isMobile, activeDesktopApp]);
 
   const handleProgress = useCallback((pct: number, label: string) => {
     setLoadProgress(pct);
@@ -46,6 +108,17 @@ export function App() {
 
   const handlePhoneOpenChange = useCallback((open: boolean) => {
     setIsPhoneOpen(open);
+    if (!open) {
+      setContactsModalOpen(false);
+    }
+  }, []);
+
+  const handleOpenLetterPrompt = useCallback(() => {
+    setContactsModalOpen(true);
+  }, []);
+
+  const handleLetterSent = useCallback(() => {
+    sceneRef.current?.showPhoneToast('Letter sent');
   }, []);
 
   const handleExploreModeChange = useCallback((active: boolean) => {
@@ -98,6 +171,22 @@ export function App() {
     setActiveSection(null);
   }, []);
 
+  const handleExploreMove = useCallback((right: number, forward: number) => {
+    sceneRef.current?.setExploreMoveInput(right, forward);
+  }, []);
+
+  const handleHome = useCallback(() => {
+    const scene = sceneRef.current;
+    setContactsModalOpen(false);
+    setCertPreview(null);
+    setActiveDesktopApp(null);
+    setActiveSection(null);
+    if (!scene) return;
+    if (scene.isExploreMode()) scene.setExploreMode(false, true);
+    if (scene.isPhoneContactsOpen()) scene.setPhoneContactsOpen(false);
+    scene.resetCamera();
+  }, []);
+
   const handleSelectNav = useCallback(
     (section: NavSection) => {
       const scene = sceneRef.current;
@@ -109,6 +198,7 @@ export function App() {
       if (section === 'about') {
         if (scene.isExploreMode()) scene.setExploreMode(false, true);
         scene.setPhoneContactsOpen(false);
+        if (isMobile) setActiveDesktopApp(null);
         setActiveSection('about');
         scene.focusAboutBook();
         return;
@@ -117,6 +207,7 @@ export function App() {
       if (section === 'works') {
         if (scene.isExploreMode()) scene.setExploreMode(false, true);
         scene.setPhoneContactsOpen(false);
+        if (isMobile) setActiveDesktopApp(null);
         setActiveSection('works');
         scene.focusWorksDesktop();
         return;
@@ -130,15 +221,22 @@ export function App() {
 
       if (section === 'explore') {
         const willExplore = !scene.isExploreMode();
+        scene.setPhoneContactsOpen(false);
+        if (isMobile) setActiveDesktopApp(null);
         scene.setExploreMode(willExplore, false);
         setActiveSection(null);
       }
     },
-    [],
+    [isMobile],
   );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && contactsModalOpen) {
+        setContactsModalOpen(false);
+        return;
+      }
+
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase() || '';
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
 
@@ -147,7 +245,6 @@ export function App() {
           setCertPreview(null);
           return;
         }
-        setContactsModalOpen(false);
         const scene = sceneRef.current;
         if (scene?.isPhoneContactsOpen()) {
           scene.setPhoneContactsOpen(false);
@@ -174,11 +271,49 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeSection, activeDesktopApp, certPreview]);
+  }, [activeSection, activeDesktopApp, certPreview, contactsModalOpen]);
 
   useEffect(() => {
-    sceneRef.current?.setActiveDesktopApp(activeDesktopApp);
-  }, [activeDesktopApp]);
+    return bedroomAudio.initAutoStart();
+  }, []);
+
+  useEffect(() => {
+    sceneRef.current?.setActiveDesktopApp(isMobile ? null : activeDesktopApp);
+    bedroomAudio.setDucked(
+      activeDesktopApp === 'chemquest' || activeDesktopApp === 'typeduel',
+    );
+  }, [activeDesktopApp, isMobile]);
+
+  const showMobileProjectPage =
+    isMobile &&
+    activeDesktopApp !== null &&
+    activeSection === 'works' &&
+    !isPhoneOpen &&
+    !isExploreActive;
+
+  const canRotateToLandscape =
+    (isExploreActive && !isPhoneOpen) ||
+    (showMobileProjectPage && isLandscapeGameApp(activeDesktopApp));
+
+  // Lock orientation to portrait everywhere except Explore mode and the 2 landscape games (no warning overlay on other parts)
+  useEffect(() => {
+    if (!isMobile || typeof screen === 'undefined' || !screen.orientation) return;
+    const orientation = screen.orientation as ScreenOrientation & {
+      lock?: (orientation: string) => Promise<void>;
+      unlock?: () => void;
+    };
+    if (canRotateToLandscape) {
+      try {
+        orientation.unlock?.();
+      } catch {
+        // Ignore browsers that restrict orientation unlock
+      }
+    } else if (typeof orientation.lock === 'function') {
+      orientation.lock('portrait').catch(() => {
+        // Ignore browsers that disallow orientation.lock outside fullscreen/PWA
+      });
+    }
+  }, [isMobile, canRotateToLandscape]);
 
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#f6d8e2]">
@@ -187,22 +322,38 @@ export function App() {
         onProgress={handleProgress}
         onLoaded={handleLoaded}
         onPhoneOpenChange={handlePhoneOpenChange}
+        onOpenLetterPrompt={handleOpenLetterPrompt}
         onExploreModeChange={handleExploreModeChange}
         onPointerLockChange={handlePointerLockChange}
         onMonitorViewportChange={handleMonitorViewportChange}
         onOpenDesktopApp={handleOpenDesktopApp}
         onSectionChange={handleSectionChange}
         onSelectCertificate={handleSelectCertificate}
+        onPerfUpdate={setPerfMetrics}
       />
 
-      <DesktopMonitorOverlay
-        rect={monitorRect}
-        activeAppId={activeDesktopApp}
-        visible={monitorRect !== null && !isPhoneOpen && !isExploreActive}
-        onSelectApp={setActiveDesktopApp}
-        onSyncDesktopState={handleSyncDesktopState}
-        onExitMonitor={handleExitMonitor}
-      />
+      {hasEnteredWorks && (
+        <Suspense fallback={null}>
+          <DesktopMonitorOverlay
+            rect={monitorRect}
+            activeAppId={activeDesktopApp}
+            isMobile={isMobile}
+            visible={monitorRect !== null && !isPhoneOpen && !isExploreActive && !showMobileProjectPage}
+            onSelectApp={setActiveDesktopApp}
+            onSyncDesktopState={handleSyncDesktopState}
+            onExitMonitor={handleExitMonitor}
+          />
+        </Suspense>
+      )}
+
+      {isMobile && hasOpenedMobileProject && (
+        <Suspense fallback={null}>
+          <MobileProjectPage
+            appId={showMobileProjectPage ? activeDesktopApp : null}
+            onClose={() => setActiveDesktopApp(null)}
+          />
+        </Suspense>
+      )}
 
       <LoaderOverlay
         progress={loadProgress}
@@ -214,25 +365,44 @@ export function App() {
         activeSection={activeSection}
         isPhoneOpen={isPhoneOpen}
         isExploreActive={isExploreActive}
+        hideMobileUtilities={showMobileProjectPage}
         onSelect={handleSelectNav}
+        onHome={handleHome}
       />
+
+      <PerfHud metrics={perfMetrics} visible={isLoaded && !showMobileProjectPage} />
+
+      {isMobile && isExploreActive && !isPhoneOpen && (
+        <Suspense fallback={null}>
+          <MobileExploreJoystick onMove={handleExploreMove} />
+        </Suspense>
+      )}
 
       <ExploreCrosshair visible={isExploreActive && isPointerLocked} />
 
-      <ContactsModal
-        open={contactsModalOpen}
-        onClose={() => setContactsModalOpen(false)}
-      />
+      {contactsModalOpen && (
+        <Suspense fallback={null}>
+          <ContactsModal
+            open={contactsModalOpen}
+            onClose={() => setContactsModalOpen(false)}
+            onLetterSent={handleLetterSent}
+          />
+        </Suspense>
+      )}
 
-      <CertificateLightboxModal
-        certs={certPreview?.certs ?? []}
-        activeIndex={certPreview?.index ?? 0}
-        open={certPreview !== null}
-        onChangeIndex={(index) =>
-          setCertPreview((prev) => (prev ? { ...prev, index } : prev))
-        }
-        onClose={() => setCertPreview(null)}
-      />
+      {certPreview !== null && (
+        <Suspense fallback={null}>
+          <CertificateLightboxModal
+            certs={certPreview?.certs ?? []}
+            activeIndex={certPreview?.index ?? 0}
+            open={certPreview !== null}
+            onChangeIndex={(index) =>
+              setCertPreview((prev) => (prev ? { ...prev, index } : prev))
+            }
+            onClose={() => setCertPreview(null)}
+          />
+        </Suspense>
+      )}
     </main>
   );
 }

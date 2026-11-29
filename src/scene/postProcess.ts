@@ -38,6 +38,7 @@ export function createPostProcessPipeline(
     format: THREE.RGBAFormat,
     type: supportsHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
     depthBuffer: true,
+    stencilBuffer: false,
     depthTexture: depthTex,
   });
 
@@ -46,6 +47,7 @@ export function createPostProcessPipeline(
     magFilter: THREE.LinearFilter,
     format: THREE.RGBAFormat,
     depthBuffer: true,
+    stencilBuffer: false,
   });
 
   const postScene = new THREE.Scene();
@@ -69,6 +71,7 @@ export function createPostProcessPipeline(
       uFar: { value: camera.far },
       uOutlineStrength: { value: 0.72 },
       uOutlineColor: { value: new THREE.Color(0x5a3454) },
+      uOutlineColorSrgb: { value: new THREE.Vector3(0x5a / 255, 0x34 / 255, 0x54 / 255) },
       uExposure: { value: 1.02 },
       uBloomStrength: { value: 0.34 },
     },
@@ -88,6 +91,7 @@ export function createPostProcessPipeline(
       uniform float uFar;
       uniform float uOutlineStrength;
       uniform vec3 uOutlineColor;
+      uniform vec3 uOutlineColorSrgb;
       uniform float uExposure;
       uniform float uBloomStrength;
       varying vec2 vUv;
@@ -223,10 +227,10 @@ export function createPostProcessPipeline(
           float distFade = 1.0 - smoothstep(6.5, 14.0, dC);
           float edge = clamp(max(depthEdge, normalEdge), 0.0, 1.0) * distFade * uOutlineStrength;
 
-          // uOutlineColor is linear in Three.js r152+, convert to sRGB to match original #5a3454 ink
-          vec3 inkBase = linearToSRGB(uOutlineColor);
-          vec3 ink = mix(inkBase, inkBase * col * 1.4, 0.35);
-          col = mix(col, ink, edge);
+          if (edge > 0.001) {
+            vec3 ink = mix(uOutlineColorSrgb, uOutlineColorSrgb * col * 1.4, 0.35);
+            col = mix(col, ink, edge);
+          }
         }
 
         gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);

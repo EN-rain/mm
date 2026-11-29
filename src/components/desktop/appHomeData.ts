@@ -155,7 +155,7 @@ export const APP_HOME_CONTENT: Record<DesktopAppId, AppHomeContent> = {
     ],
     stack: ['Godot 4.6', 'GDScript', 'Node.js', 'Express', 'Socket.IO', 'WebSocket', 'SQLite'],
     previewImage: {
-      src: '/assets/typeduel/game-logo.png',
+      src: '/assets/typeduel/game-logo.webp',
       alt: 'TypeDuel emblem',
       pixelated: true,
     },
@@ -167,8 +167,8 @@ export const APP_HOME_CONTENT: Record<DesktopAppId, AppHomeContent> = {
     headline: 'Real-time voice chat with multi-provider routing and memory.',
     overview:
       'TsukiAI is a .NET 8 and WPF desktop voice assistant paired with a local HTTP API and a Node.js Discord voice bridge for conversational speech, memory recall, and custom voice synthesis.',
-    hasDemo: true,
-    ctaLabel: 'Chat with Tsuki',
+    hasDemo: false,
+    ctaLabel: 'View on GitHub',
     highlights: [
       {
         title: 'Full voice pipeline',

@@ -134,6 +134,14 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
     // Both hanging ceiling pendant lamps
     'mesh_312',
     'mesh_206',
+    // Removed vanity desk, stool, flower vase & flower (lamp mesh_193 relocated to top of 4-drawer cabinet mesh_242)
+    'mesh_183',
+    'mesh_289',
+    'mesh_244',
+    'mesh_270',
+    // Old books, blue file holders & coral boxes inside the 2x2 wall cubby shelf (replaced by medkits & medicine)
+    'mesh_188',
+    'mesh_259',
   ];
   for (let i = 0; i < hiddenMeshNames.length; i++) {
     const obj = roomRoot.getObjectByName(hiddenMeshNames[i]);
@@ -336,7 +344,7 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
   const deskMatObj = roomRoot.getObjectByName('mesh_208');
   if (deskMatObj) deskMatObj.position.y += 0.003;
 
-  // 6. 4-DRAWER CHEST + UPPER WALL CUBBY SHELF (Centered cleanly along -Z wall between PC desk and Vanity desk)
+  // 6. 4-DRAWER CHEST + UPPER WALL CUBBY SHELF (Centered cleanly along -Z wall; filled with medical/first-aid props)
   const shelfNames = ['mesh_260', 'mesh_188', 'mesh_259'];
   moveCluster(roomRoot, shelfNames, 1.91, 2.4, 0.65, -2.39, Math.PI);
   for (let i = 0; i < shelfNames.length; i++) {
@@ -346,45 +354,44 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
       sObj.updateMatrix();
     }
   }
-  moveCluster(roomRoot, ['mesh_242'], 0.29, 2.19, 0.65, -2.19, Math.PI);
+  moveCluster(roomRoot, ['mesh_242'], 0.29, 2.19, 0.65, -2.17, Math.PI);
 
-  // 7. DESK WITH A MIRROR + CHAIR WITHOUT BACKREST (Bottom-Right along the -Z wall)
-  const vanityMirrorTransform = moveCluster(
-    roomRoot,
-    [
-      'mesh_183', // desk / vanity table
-      'mesh_184', // desk mirror
-      'mesh_193', // desk lamp
-      'mesh_253', // desk accessories tray
-      'mesh_244', // flower vase
-      'mesh_270', // flower
-    ],
-    -0.21,
-    -2.32,
-    2.02,
-    -2.32,
-    0,
-  );
+  // 7. CABINET LAMP (mesh_193) — Relocated from removed vanity desk onto top of the 4-drawer cabinet (mesh_242)
+  // mesh_193 raw base: centerX=-0.5740, minY=0.7490, centerZ=-2.2211 -> flush on mesh_242 top (Y=0.756)
+  const lampObj = roomRoot.getObjectByName('mesh_193');
+  if (lampObj) {
+    lampObj.position.x += 0.65 - -0.574;
+    lampObj.position.y += 0.756 - 0.749;
+    lampObj.position.z += -2.18 - -2.2211;
+    lampObj.updateMatrix();
+  }
 
-  // Chair without backrest (pink vanity stool) moved directly in front of the Desk with a mirror
-  moveCluster(
-    roomRoot,
-    ['mesh_289'],
-    -0.27,
-    -1.82,
-    1.96,
-    -1.78,
-    0,
-  );
+  // 7b. WALL MIRROR (mesh_184) — Centered on the +Z wall between the wardrobe (X=1.006) and door corner/switch (X=2.38..2.64),
+  // un-tilted plumb vertical and seated flush against the +Z wall (Z=2.398) facing -Z into the bedroom.
+  const mirrorPivot = new THREE.Vector3(-0.2103, 0.9717, -2.3375);
+  const mirrorUntiltRad = Math.atan2(0.27763, 0.96069);
+  const vanityMirrorTransform = new THREE.Matrix4()
+    .makeTranslation(1.76, 1.18, 2.398)
+    .multiply(new THREE.Matrix4().makeRotationY(Math.PI))
+    .multiply(new THREE.Matrix4().makeRotationX(mirrorUntiltRad))
+    .multiply(
+      new THREE.Matrix4().makeTranslation(-mirrorPivot.x, -mirrorPivot.y, -mirrorPivot.z),
+    );
+  const mirrorObj = roomRoot.getObjectByName('mesh_184');
+  if (mirrorObj) {
+    mirrorObj.updateMatrix();
+    mirrorObj.matrix.premultiply(vanityMirrorTransform);
+    mirrorObj.matrix.decompose(mirrorObj.position, mirrorObj.quaternion, mirrorObj.scale);
+  }
 
-  // 8. FLOOR DESK (Moved into open floor space at X = 1.08, Z = -0.52 so its oval rug/mattress mesh_286 never overlaps the bed or bed rug mesh_282)
+  // 8. FLOOR DESK / KOTATSU + MAT (Positioned near the wardrobe at X = 1.18, Z = 0.56 so its square mat stays >10cm clear of the bed rug mesh_282)
   moveCluster(
     roomRoot,
     ['mesh_274', 'mesh_286', 'mesh_159', 'mesh_265', 'mesh_266', 'mesh_267'],
     1.05,
     -0.02,
-    1.08,
-    -0.52,
+    1.18,
+    0.56,
     0,
   );
 
@@ -517,7 +524,6 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
   }
 
   // 11. SINGLE PC-SIDE WALL OUTLET (mesh_254) + 3-SOCKET FLOOR POWER STRIP ON RIGHT SIDE OF PC DESK + COLLISION-FREE CABLES
-  const baseOutlet = roomRoot.getObjectByName('mesh_254') as THREE.Mesh | undefined;
   const pcTowerObj = roomRoot.getObjectByName('mesh_340') as THREE.Mesh | undefined;
   const cableMat =
     (pcTowerObj
@@ -527,26 +533,6 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
       : null) || new THREE.MeshStandardMaterial({ color: 0x261d2e, roughness: 0.7 });
 
   const cableAndPlugGeos: THREE.BufferGeometry[] = [];
-
-  // Dedicated wall outlet for the far-right vanity desk lamp only (PC desk uses the single original wall outlet mesh_254)
-  if (baseOutlet) {
-    const vanityOutletX = 1.68;
-    const outletClone = baseOutlet.clone();
-    outletClone.name = 'added_wall_outlet_vanity';
-    outletClone.visible = true;
-    outletClone.position.x += vanityOutletX - -0.157;
-    outletClone.updateMatrix();
-    roomRoot.add(outletClone);
-    addedWallMeshes.push(outletClone);
-
-    const vanityPlugGeo = new THREE.BoxGeometry(0.034, 0.044, 0.032);
-    vanityPlugGeo.translate(vanityOutletX, 0.366, -2.36);
-    cableAndPlugGeos.push(vanityPlugGeo);
-
-    const vanityPlugCollarGeo = new THREE.CylinderGeometry(0.0085, 0.006, 0.011, 10);
-    vanityPlugCollarGeo.translate(vanityOutletX, 0.34, -2.36);
-    cableAndPlugGeos.push(vanityPlugCollarGeo);
-  }
 
   // 3-Socket Floor Extension Power Strip sitting flat on the floor (Y = 0.037) on the RIGHT side of the PC desk
   // (X = -0.16..+0.12, Z = -2.24, directly beneath the single right-side wall outlet mesh_254 at X = -0.157)
@@ -766,28 +752,6 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
       [-1.44, 0.315, -2.255],
     ],
     0.003,
-  );
-
-  // Vanity Desk Lamp (mesh_193, base center [1.6557, 0.7542, -2.2217], back rim Z = -2.2679) -> Vanity Wall Outlet (1.68)
-  const vanityLampCollarGeo = new THREE.CylinderGeometry(0.005, 0.007, 0.013, 10);
-  vanityLampCollarGeo.rotateX(Math.PI / 2);
-  vanityLampCollarGeo.translate(1.6557, 0.754, -2.266);
-  cableAndPlugGeos.push(vanityLampCollarGeo);
-
-  addCableCurve(
-    'cable_vanity_lamp_power',
-    [
-      [1.6557, 0.754, -2.24],
-      [1.6557, 0.754, -2.266],
-      [1.656, 0.7535, -2.295],
-      [1.656, 0.7525, -2.326],
-      [1.658, 0.745, -2.345],
-      [1.665, 0.7, -2.36],
-      [1.674, 0.52, -2.368],
-      [1.678, 0.295, -2.364],
-      [1.68, 0.348, -2.36],
-    ],
-    0.0038,
   );
 
   // 3D Moulded Rear Audio Terminal & Strain-Relief Plug on the back face of the single compact desktop speaker
@@ -1118,14 +1082,18 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
       { kind: 'box', minX: -1.7, maxX: -0.2, minZ: -2.35, maxZ: -1.51 },
       // Round PC swivel chair in front of left half of PC desk (mesh_180)
       { kind: 'circle', cx: -1.29, cz: -1.16, r: 0.27 },
-      // 4-drawer chest along -Z wall (mesh_242) — separate from vanity desk so the gap between them is walkable
-      { kind: 'box', minX: 0.45, maxX: 0.85, minZ: -2.4, maxZ: -1.98 },
-      // Vanity desk with mirror along -Z wall (mesh_183)
-      { kind: 'box', minX: 1.51, maxX: 2.53, minZ: -2.32, maxZ: -1.81 },
-      // Round vanity stool in front of the vanity desk (mesh_289)
-      { kind: 'circle', cx: 1.96, cz: -1.78, r: 0.17 },
-      // Low Floor Desk table only (mesh_274 Y > 0.12); flat floor cushions and rug around it remain walkable
-      { kind: 'box', minX: 0.76, maxX: 1.4, minZ: -0.91, maxZ: -0.13 },
+      // 4-drawer chest along -Z wall (mesh_242)
+      { kind: 'box', minX: 0.45, maxX: 0.85, minZ: -2.38, maxZ: -1.96 },
+      // Upright piano cabinet + keybed in the (+X, -Z) corner below/left of the air conditioner
+      { kind: 'box', minX: 2.115, maxX: 2.625, minZ: -2.335, maxZ: -0.785 },
+      // Round piano stool centered in front of the piano
+      { kind: 'circle', cx: 1.924, cz: -1.562, r: 0.175 },
+      // Low vinyl/record cabinet below the air conditioner (+X wall)
+      { kind: 'box', minX: 2.24, maxX: 2.63, minZ: -0.53, maxZ: 0.33 },
+      // Entryway slipper bench beneath the wall mirror (+Z wall)
+      { kind: 'box', minX: 1.37, maxX: 2.15, minZ: 2.05, maxZ: 2.39 },
+      // Cozy Kotatsu floor table & draped blanket footprint (clear of bed rug, wardrobe & vinyl cabinet)
+      { kind: 'box', minX: 0.72, maxX: 1.64, minZ: 0.10, maxZ: 1.02 },
     ],
     // Open floor beside the Floor Desk, looking toward the Window Desk, Bed, and PC Desk
     localSpawnX: 0.15,

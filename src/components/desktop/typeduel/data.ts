@@ -70,7 +70,7 @@ export const SKILLS: Record<SkillId, SkillDef> = {
     id: 'quickslash',
     name: 'Quickslash',
     cost: 2,
-    icon: '/assets/typeduel/quickstrike.png',
+    icon: '/assets/typeduel/quickstrike.webp',
     scaling: 'WPM',
     summary: 'Speed-scaled dash slash (+10% DMG, +20% on streak).',
   },
@@ -78,7 +78,7 @@ export const SKILLS: Record<SkillId, SkillDef> = {
     id: 'whiplash',
     name: 'Whiplash',
     cost: 2,
-    icon: '/assets/typeduel/doubleslash.png',
+    icon: '/assets/typeduel/doubleslash.webp',
     scaling: 'ACC',
     summary: 'Accuracy double-slash; drains 1 Mana & deals 2x vs streaks.',
   },
@@ -86,13 +86,178 @@ export const SKILLS: Record<SkillId, SkillDef> = {
     id: 'soulbreak',
     name: 'Soulbreak',
     cost: 3,
-    icon: '/assets/typeduel/horizontalcut.png',
+    icon: '/assets/typeduel/horizontalcut.webp',
     scaling: 'WPM + Mana',
     summary: 'Steals 2 Mana on win (+15% DMG at 8+ Mana).',
   },
 };
 
 export const SKILL_LIST: SkillId[] = ['quickslash', 'whiplash', 'soulbreak'];
+
+export interface PassiveDef {
+  id: PassiveId;
+  name: string;
+  shortCode: string;
+  accent: string;
+  triggerLabel: string;
+  summary: string;
+}
+
+export const PASSIVES: Record<PassiveId, PassiveDef> = {
+  reversal: {
+    id: 'reversal',
+    name: 'Reversal',
+    shortCode: 'REV',
+    accent: '#f43f5e',
+    triggerLabel: 'On Finish First',
+    summary:
+      "When you finish first, one random untyped word in the opponent's sentence has its letters reversed.",
+  },
+  jumble: {
+    id: 'jumble',
+    name: 'Jumble',
+    shortCode: 'JMB',
+    accent: '#a855f7',
+    triggerLabel: 'At 7+ Mana',
+    summary:
+      "When your Mana reaches 7 or higher, the remaining untyped words in the opponent's sentence are shuffled.",
+  },
+  phantom: {
+    id: 'phantom',
+    name: 'Phantom',
+    shortCode: 'PHM',
+    accent: '#38bdf8',
+    triggerLabel: '85%+ / 90%+ Acc (Up to 3x)',
+    summary:
+      "Randomly swaps two untyped words in the opponent's sentence at round start. Stacks up to 3 times with high accuracy.",
+  },
+  stutter: {
+    id: 'stutter',
+    name: 'Stutter',
+    shortCode: 'STT',
+    accent: '#f59e0b',
+    triggerLabel: 'Vs Opponent Streak',
+    summary:
+      "When the opponent has a win streak, duplicates a random word in their sentence, forcing them to type it twice.",
+  },
+  erosion: {
+    id: 'erosion',
+    name: 'Erosion',
+    shortCode: 'ERS',
+    accent: '#10b981',
+    triggerLabel: 'Every 3 Perfect Words',
+    summary:
+      "Every 3 accurately typed words, replaces a random character in one of the opponent's upcoming words with an underscore (_).",
+  },
+};
+
+export const PASSIVE_LIST: PassiveId[] = ['reversal', 'jumble', 'phantom', 'stutter', 'erosion'];
+
+/** Sentence-word split helper that preserves the locked prefix up to the end of the current word */
+function splitLockedAndUpcomingWords(
+  sentence: string,
+  typedLength: number,
+): { lockedPrefix: string; upcomingWords: string[] } | null {
+  let splitPos = typedLength;
+  while (splitPos < sentence.length && sentence[splitPos] !== ' ') {
+    splitPos += 1;
+  }
+  while (splitPos < sentence.length && sentence[splitPos] === ' ') {
+    splitPos += 1;
+  }
+  if (splitPos >= sentence.length) return null;
+  const lockedPrefix = sentence.slice(0, splitPos);
+  const remainder = sentence.slice(splitPos).trim();
+  if (!remainder) return null;
+  const upcomingWords = remainder.split(/\s+/).filter(Boolean);
+  if (upcomingWords.length === 0) return null;
+  return { lockedPrefix, upcomingWords };
+}
+
+/** Exact port of typing_handler.gd Reversal passive mutation */
+export function mutateSentenceReversal(sentence: string, typedLength: number): string | null {
+  const split = splitLockedAndUpcomingWords(sentence, typedLength);
+  if (!split) return null;
+  const candidates = split.upcomingWords
+    .map((w, i) => ({ w, i }))
+    .filter((item) => item.w.replace(/[^a-zA-Z]/g, '').length >= 3);
+  if (candidates.length === 0) return null;
+  const pick = candidates[Math.floor(Math.random() * candidates.length)];
+  const word = pick.w;
+  const trailingPunctMatch = word.match(/[.,!?;:]+$/);
+  const punct = trailingPunctMatch ? trailingPunctMatch[0] : '';
+  const core = punct ? word.slice(0, -punct.length) : word;
+  const reversed = core.split('').reverse().join('') + punct;
+  if (reversed === word) return null;
+  const updated = [...split.upcomingWords];
+  updated[pick.i] = reversed;
+  return `${split.lockedPrefix}${updated.join(' ')}`;
+}
+
+/** Exact port of typing_handler.gd Jumble passive mutation */
+export function mutateSentenceJumble(sentence: string, typedLength: number): string | null {
+  const split = splitLockedAndUpcomingWords(sentence, typedLength);
+  if (!split || split.upcomingWords.length < 2) return null;
+  const shuffled = [...split.upcomingWords];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  if (shuffled.join(' ') === split.upcomingWords.join(' ')) {
+    [shuffled[0], shuffled[shuffled.length - 1]] = [shuffled[shuffled.length - 1], shuffled[0]];
+  }
+  return `${split.lockedPrefix}${shuffled.join(' ')}`;
+}
+
+/** Exact port of typing_handler.gd Phantom passive mutation */
+export function mutateSentencePhantom(
+  sentence: string,
+  typedLength: number,
+  stacks: number,
+): string | null {
+  const split = splitLockedAndUpcomingWords(sentence, typedLength);
+  if (!split || split.upcomingWords.length < 2 || stacks <= 0) return null;
+  const words = [...split.upcomingWords];
+  const swaps = Math.min(3, stacks);
+  for (let s = 0; s < swaps; s++) {
+    const idxA = Math.floor(Math.random() * words.length);
+    let idxB = Math.floor(Math.random() * words.length);
+    if (idxB === idxA) idxB = (idxA + 1) % words.length;
+    [words[idxA], words[idxB]] = [words[idxB], words[idxA]];
+  }
+  return `${split.lockedPrefix}${words.join(' ')}`;
+}
+
+/** Exact port of typing_handler.gd Stutter passive mutation */
+export function mutateSentenceStutter(sentence: string, typedLength: number): string | null {
+  const split = splitLockedAndUpcomingWords(sentence, typedLength);
+  if (!split || split.upcomingWords.length === 0) return null;
+  const idx = Math.floor(Math.random() * split.upcomingWords.length);
+  const words = [...split.upcomingWords];
+  words.splice(idx + 1, 0, words[idx]);
+  return `${split.lockedPrefix}${words.join(' ')}`;
+}
+
+/** Exact port of typing_handler.gd Erosion passive mutation */
+export function mutateSentenceErosion(sentence: string, typedLength: number): string | null {
+  const split = splitLockedAndUpcomingWords(sentence, typedLength);
+  if (!split) return null;
+  const candidates = split.upcomingWords
+    .map((w, i) => ({ w, i }))
+    .filter((item) => item.w.replace(/_/g, '').length >= 2);
+  if (candidates.length === 0) return null;
+  const pick = candidates[Math.floor(Math.random() * candidates.length)];
+  const chars = pick.w.split('');
+  const validCharIndices = chars
+    .map((ch, idx) => ({ ch, idx }))
+    .filter((c) => /[a-zA-Z]/.test(c.ch));
+  if (validCharIndices.length === 0) return null;
+  const chosenChar = validCharIndices[Math.floor(Math.random() * validCharIndices.length)];
+  chars[chosenChar.idx] = '_';
+  const updated = [...split.upcomingWords];
+  updated[pick.i] = chars.join('');
+  return `${split.lockedPrefix}${updated.join(' ')}`;
+}
 
 /** Exact sprite-sheet geometries extracted from TypeDuel player.tscn & animation_controller.gd */
 export const ANIM_SHEETS: Record<AnimName, AnimSheetDef> = {
@@ -249,13 +414,18 @@ export interface BotConfig {
   character: CharacterId;
   personality: BotPersonality;
   skills: SkillId[];
+  passive: PassiveId;
   wpm: number;
   accuracy: number;
 }
 
-export function createBotOpponent(playerChar: CharacterId): BotConfig {
+export function createBotOpponent(
+  playerChar: CharacterId,
+  preferredPersonality?: BotPersonality,
+): BotConfig {
   const personalities: BotPersonality[] = ['aggressive', 'defensive', 'balanced'];
-  const personality = personalities[Math.floor(Math.random() * personalities.length)];
+  const personality =
+    preferredPersonality ?? personalities[Math.floor(Math.random() * personalities.length)];
   const pCfg = BOT_PERSONALITIES[personality];
 
   // Pick a different character from the player when possible for visual contrast
@@ -274,7 +444,14 @@ export function createBotOpponent(playerChar: CharacterId): BotConfig {
         ? ['whiplash', 'quickslash']
         : ['quickslash', 'whiplash'];
 
-  return { name, character, personality, skills, wpm, accuracy };
+  const passive: PassiveId =
+    personality === 'aggressive'
+      ? 'reversal'
+      : personality === 'defensive'
+        ? 'stutter'
+        : PASSIVE_LIST[Math.floor(Math.random() * PASSIVE_LIST.length)];
+
+  return { name, character, personality, skills, passive, wpm, accuracy };
 }
 
 export function selectBotSkill(
@@ -359,9 +536,16 @@ export function resolveCombatRound(
   const summary: string[] = [];
 
   if (playerParams.finishMode === 'no_attack') {
+    // Refund any spent mana if neither player finished before timeout (GAME_DESIGN.md Section 3)
+    if (playerParams.skill) {
+      next.playerMana = Math.min(10, next.playerMana + SKILLS[playerParams.skill].cost);
+    }
+    if (botParams.skill) {
+      next.botMana = Math.min(10, next.botMana + SKILLS[botParams.skill].cost);
+    }
     next.playerHp = Math.max(0, next.playerHp - 5);
     next.botHp = Math.max(0, next.botHp - 5);
-    summary.push('Time expired! Both fighters suffer -5 HP.');
+    summary.push('Time expired! Both fighters suffer -5 HP (spent Mana refunded).');
     return {
       playerDmg: 0,
       botDmg: 0,

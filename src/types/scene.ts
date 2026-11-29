@@ -17,16 +17,25 @@ export interface CertificatePreviewItem {
   src: string;
 }
 
+export interface PerfMetrics {
+  fps: number;
+  cpu: number;
+  frameMs: number;
+}
+
 export interface SceneCallbacks {
   onProgress: (pct: number, label: string) => void;
   onLoaded: () => void;
   onPhoneOpenChange: (isOpen: boolean) => void;
+  onOpenLetterPrompt?: () => void;
   onExploreModeChange: (isActive: boolean) => void;
   onPointerLockChange: (isLocked: boolean) => void;
   onMonitorViewportChange: (rect: MonitorViewportRect | null) => void;
   onOpenDesktopApp: (appId: DesktopAppId) => void;
   onSectionChange: (section: 'about' | 'works' | null) => void;
   onSelectCertificate: (cert: CertificatePreviewItem, allCerts: CertificatePreviewItem[]) => void;
+  onWebGLError?: (reason: string | null) => void;
+  onPerfUpdate?: (metrics: PerfMetrics) => void;
 }
 
 export interface DesktopIconPos {
@@ -50,7 +59,9 @@ export interface BedroomSceneHandle {
   syncDesktopState: (state: DesktopSyncedState) => void;
   setPhoneContactsOpen: (isOpen: boolean) => void;
   isPhoneContactsOpen: () => boolean;
+  showPhoneToast: (message: string) => void;
   setExploreMode: (enable: boolean, skipReturnFly?: boolean) => void;
+  setExploreMoveInput: (right: number, forward: number) => void;
   isExploreMode: () => boolean;
   resetCamera: () => void;
 }

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- Chamfered warm cel drop shadow -->
+  <polygon points="7,7 51,7 61,17 61,61 17,61 7,51" fill="#8a2e46" />
+  <!-- Outer berry-ink chamfered frame -->
+  <polygon points="3,3 47,3 57,13 57,57 13,57 3,47" fill="#5c283b" />
+  <!-- Inner warm cream surface -->
+  <polygon points="7,7 45.5,7 53,14.5 53,53 14.5,53 7,45.5" fill="#faf5ed" />
+  <!-- Stylized architectural E -->
+  <path d="M12 18H28.5V22.4H17.3V27.6H26.4V31.9H17.3V37.6H29V42H12V18Z" fill="#4a1c2d" />
+  <!-- Crimson-berry slash accent on E middle bar -->
+  <path d="M24.2 27.6H28.2L26.5 31.9H22.5L24.2 27.6Z" fill="#a63a50" />
+  <!-- Stylized architectural N -->
+  <path d="M32.5 42V18H37.8L45.4 31.8V18H50.5V42H45.4L37.8 28V42H32.5Z" fill="#4a1c2d" />
+  <!-- Corner accent pip -->
+  <path d="M46.5 18H50.5V22L46.5 18Z" fill="#d97789" />
+</svg>

@@ -4,7 +4,10 @@ import * as THREE from 'three';
 import {
   DESKTOP_BASE_FOV,
   DESKTOP_PHONE_ZOOM_FOV,
+  MOBILE_BOOK_LEFT_PAGE_OFFSET_X,
+  MOBILE_BOOK_LEFT_PAGE_OFFSET_Z,
   isMobileCameraViewport,
+  isMobilePhoneLandscape,
   getBaseCameraFov,
   computeAdaptedCameraPose,
   computePhoneMobileFraming,
@@ -50,7 +53,7 @@ test('desktop viewports return exact untouched camera FOV, poses, and phone fram
   }
 });
 
-test('portrait mobile viewports pull camera back so open book, works monitor, and phone fit horizontally', () => {
+test('portrait mobile viewports zoom onto single left book page, apps cluster, and fit phone horizontally', () => {
   const w = 390;
   const h = 844;
   const aspect = w / h;
@@ -65,18 +68,46 @@ test('portrait mobile viewports pull camera back so open book, works monitor, an
   const bookPos = new THREE.Vector3(0.985, 0.6, -0.019);
   const bookTarget = new THREE.Vector3(0.985, 0.386, -0.027);
   const adaptedBook = computeAdaptedCameraPose('bookOpen', bookPos, bookTarget, w, h, fov);
+  assert.ok(
+    Math.abs(adaptedBook.target.x - (bookTarget.x + MOBILE_BOOK_LEFT_PAGE_OFFSET_X)) < 1e-6,
+    'expected mobile book target shifted onto left page X',
+  );
+  assert.ok(
+    Math.abs(adaptedBook.target.z - (bookTarget.z + MOBILE_BOOK_LEFT_PAGE_OFFSET_Z)) < 1e-6,
+    'expected mobile book target shifted onto left page Z',
+  );
   const bookVisibleWidth = 2 * adaptedBook.pos.distanceTo(adaptedBook.target) * halfTanH;
-  assert.ok(bookVisibleWidth >= 0.33, `open book visible width too small: ${bookVisibleWidth}`);
+  assert.ok(
+    bookVisibleWidth >= 0.175 && bookVisibleWidth <= 0.28,
+    `single-page mobile book visible width out of expected range: ${bookVisibleWidth}`,
+  );
 
   const worksPos = new THREE.Vector3(-1.75, 1.08, -0.2);
   const worksTarget = new THREE.Vector3(-2.17, 1.01, -0.17);
   const adaptedWorks = computeAdaptedCameraPose('works', worksPos, worksTarget, w, h, fov);
   const worksVisibleWidth = 2 * adaptedWorks.pos.distanceTo(adaptedWorks.target) * halfTanH;
-  assert.ok(worksVisibleWidth >= 0.62, `works monitor visible width too small: ${worksVisibleWidth}`);
+  assert.ok(
+    worksVisibleWidth >= 0.21 && worksVisibleWidth <= 0.34,
+    `mobile works apps visible width out of expected range: ${worksVisibleWidth}`,
+  );
 
   const phone = computePhoneMobileFraming(w, h);
   assert.ok(phone.zOffset < -0.01, `expected phone pulled back on portrait mobile, got ${phone.zOffset}`);
   const phoneHalfTanH = Math.tan(THREE.MathUtils.degToRad(phone.zoomedFov * 0.5)) * aspect;
   const phoneVisibleWidth = 2 * (0.198 - phone.zOffset) * phoneHalfTanH;
   assert.ok(phoneVisibleWidth >= 0.095, `phone visible width too small: ${phoneVisibleWidth}`);
+});
+
+test('landscape mobile phones stay classified as mobile while desktop viewports stay desktop', () => {
+  assert.equal(isMobileCameraViewport(844, 390), true);
+  assert.equal(isMobileCameraViewport(932, 430), true);
+  assert.equal(isMobileCameraViewport(667, 375), true);
+  assert.equal(isMobileCameraViewport(1280, 720), false);
+  assert.equal(isMobileCameraViewport(1024, 768), false);
+
+  assert.equal(isMobilePhoneLandscape(844, 390, true), true);
+  assert.equal(isMobilePhoneLandscape(932, 430, false), true);
+  assert.equal(isMobilePhoneLandscape(390, 844, true), false);
+  assert.equal(isMobilePhoneLandscape(1280, 720, false), false);
+  assert.equal(isMobilePhoneLandscape(760, 600, false), false);
 });

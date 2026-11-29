@@ -114,3 +114,25 @@ test('remapContrastCurtainPixels matches reference curve within <=1 LSB', () => 
   referenceCurtainRemap(b);
   assert.ok(maxChannelDelta(a, b) <= 1);
 });
+
+test('remapContrastCurtainPixels keeps curtain pipe hardware steel while remapping cloth purple', () => {
+  const w = 100;
+  const h = 4;
+  const buf = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    buf[i * 4] = 220;
+    buf[i * 4 + 1] = 210;
+    buf[i * 4 + 2] = 212;
+    buf[i * 4 + 3] = 255;
+  }
+  remapContrastCurtainPixels(buf, w, h);
+
+  // Steel pipe pixel (u = 0.10 < 0.327): neutral bright brushed steel (low blue-red spread)
+  const pipeIdx = 10 * 4;
+  assert.ok(buf[pipeIdx] >= 185);
+  assert.ok(Math.abs(buf[pipeIdx + 2] - buf[pipeIdx]) <= 18);
+
+  // Curtain cloth pixel (u = 0.60 >= 0.327): contrast indigo-purple (blue notably higher than red/green)
+  const clothIdx = 60 * 4;
+  assert.ok(buf[clothIdx + 2] - buf[clothIdx] >= 40);
+});

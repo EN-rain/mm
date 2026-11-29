@@ -102,7 +102,7 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
   } = opts;
   const planarMirrors: PlanarMirrorEntry[] = [];
 
-  const maxDim = isSoftwareGl ? 960 : 1920;
+  const maxDim = isSoftwareGl ? 640 : 1024;
   const supportsHalfFloat =
     renderer.capabilities.isWebGL2 &&
     (renderer.extensions.has('EXT_color_buffer_half_float') ||
@@ -117,6 +117,7 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
       format: THREE.RGBAFormat,
       type: supportsHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
       samples: mirrorSamples,
+      stencilBuffer: false,
       resolveDepthBuffer: false,
       resolveStencilBuffer: false,
     });

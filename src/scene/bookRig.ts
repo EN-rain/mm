@@ -1,17 +1,18 @@
 import * as THREE from 'three';
 import type { CertificatePreviewItem, MeshNormalEntry } from '../types/scene';
 import { linearHex } from './colorUtils';
+import { bedroomAudio } from './bedroomAudio';
 
-const ABOUT_ME_PHOTO = '/assets/aistudio/image_d83931e6.png';
-const INTERNSHIP_PHOTO = '/assets/aistudio/image_3e15854f.png';
-const GRADUATION_PHOTO = '/assets/aistudio/image_1b98865b.png';
+const ABOUT_ME_PHOTO = '/assets/diary/about.webp';
+const INTERNSHIP_PHOTO = '/assets/diary/internship.webp';
+const GRADUATION_PHOTO = '/assets/diary/graduation.webp';
 
 // 1st Certification page: single featured certificate (Best Capstone Project Award, full framed image).
 const FEATURED_CERTIFICATE: CertificatePreviewItem = {
   id: 'best-capstone-award',
   title: 'Best Capstone Project Award — CHEMQuest',
   issuer: 'Western Institute of Technology',
-  src: '/assets/certificates/cert-capstone-award.png',
+  src: '/assets/certificates/cert-capstone-award.webp',
 };
 
 // Remaining Certification pages: images only, 2 certificates per page, ranked by credential depth & prestige.
@@ -20,31 +21,31 @@ const GALLERY_CERTIFICATES: CertificatePreviewItem[] = [
     id: 'cisco-js-essentials-1',
     title: 'JavaScript Essentials 1',
     issuer: 'Cisco Networking Academy · OpenEDG JS Institute',
-    src: '/assets/certificates/cert-js-essentials.png',
+    src: '/assets/certificates/cert-js-essentials.webp',
   },
   {
     id: 'tesda-microsoft-cybersecurity',
     title: 'Microsoft Cybersecurity Course: Security, Compliance, and Identity Fundamentals',
     issuer: 'TESDA Online Program',
-    src: '/assets/certificates/cert-tesda-cybersecurity.png',
+    src: '/assets/certificates/cert-tesda-cybersecurity.webp',
   },
   {
     id: 'programming-hub-java',
     title: 'Java Certification Course',
     issuer: 'Programming Hub · Google Developers Launchpad',
-    src: '/assets/certificates/cert-java.png',
+    src: '/assets/certificates/cert-java.webp',
   },
   {
     id: 'coursera-python',
     title: 'Create Your First Python Program From UST',
     issuer: 'Coursera Project Network',
-    src: '/assets/certificates/cert-coursera-1.png',
+    src: '/assets/certificates/cert-coursera-1.webp',
   },
   {
     id: 'coursera-wordpress',
     title: 'Build a Free Website with WordPress',
     issuer: 'Coursera Project Network',
-    src: '/assets/certificates/cert-coursera-2.png',
+    src: '/assets/certificates/cert-coursera-2.webp',
   },
 ];
 
@@ -65,6 +66,8 @@ export interface BookRigController {
   group: THREE.Group;
   openFromHud: () => void;
   closeFromHud: () => void;
+  syncViewportMode: () => void;
+  turnPage: (direction: 'next' | 'prev') => boolean;
   update: (dt: number) => void;
   handlePointerUp: (clientX: number, clientY: number) => boolean;
   hitTest: (clientX: number, clientY: number) => THREE.Intersection | null;
@@ -81,6 +84,7 @@ interface BookRigOptions {
   maxAniso: number;
   normalMatFront: THREE.MeshNormalMaterial;
   meshEntries: MeshNormalEntry[];
+  isMobileViewport?: () => boolean;
   onZoomOpen: () => void;
   onZoomClosed: () => void;
   onSelectCertificate?: (
@@ -107,6 +111,7 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     maxAniso,
     normalMatFront,
     meshEntries,
+    isMobileViewport,
     onZoomOpen,
     onZoomClosed,
     onSelectCertificate,
@@ -130,6 +135,46 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
   const disposableTextures: THREE.Texture[] = [];
   const disposableGeometries: THREE.BufferGeometry[] = [];
   const disposableMaterials: THREE.Material[] = [];
+
+  // Defer loading book photos & certificates until the book is opened or the browser is idle
+  const deferredImageTasks: Array<() => void> = [];
+  let bookImagesTriggered = false;
+  let bookDisposed = false;
+
+  function queueBookImage(src: string, onLoad: (img: HTMLImageElement) => void) {
+    const start = () => {
+      if (bookDisposed) return;
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        if (!bookDisposed) onLoad(img);
+      };
+      img.src = src;
+    };
+    if (bookImagesTriggered) {
+      start();
+    } else {
+      deferredImageTasks.push(start);
+    }
+  }
+
+  function ensureBookImagesLoaded() {
+    if (bookImagesTriggered || bookDisposed) return;
+    bookImagesTriggered = true;
+    const tasks = deferredImageTasks.splice(0, deferredImageTasks.length);
+    for (const run of tasks) run();
+  }
+
+  const idlePrefetchTimer = window.setTimeout(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      win.requestIdleCallback(() => ensureBookImagesLoaded(), { timeout: 2000 });
+    } else {
+      ensureBookImagesLoaded();
+    }
+  }, 4500);
 
   // Procedural per-sheet striated page-edge texture + bumpMap
   function buildProceduralPageEdgeTextures() {
@@ -523,28 +568,199 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     };
 
     const { tex, ctx } = makeCanvasTex((c) => drawLayout(c));
-    const img = new Image();
-    img.onload = () => {
+    queueBookImage(imageSrc, (img) => {
       drawLayout(ctx, img);
       tex.needsUpdate = true;
-    };
-    img.src = imageSrc;
+    });
     return tex;
   }
 
   const pageHotspots = new Map<THREE.Texture, PageCertHotspot[]>();
+
+  function drawMobileFolioNav(
+    ctx: CanvasRenderingContext2D,
+    pageNum: number,
+    totalPages: number,
+  ) {
+    const y = PH - 78;
+    const prevLabel = pageNum <= 1 ? '‹  Close' : '‹  Prev';
+    const nextLabel = pageNum >= totalPages ? 'Close  ›' : 'Next  ›';
+    const folio = `${String(pageNum).padStart(2, '0')} / ${String(totalPages).padStart(2, '0')}`;
+
+    ctx.fillStyle = '#7e5a6d';
+    ctx.font = '600 18px "DM Sans", "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(prevLabel, 92, y);
+
+    ctx.fillStyle = '#8b7379';
+    ctx.font = '500 19px Georgia, "Times New Roman", serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`—  ${folio}  —`, PW * 0.5, y);
+
+    ctx.fillStyle = '#5a3454';
+    ctx.font = '700 18px "DM Sans", "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(nextLabel, PW - 92, y);
+    ctx.textAlign = 'left';
+  }
+
+  function buildMobileCombinedPageTex(cfg: {
+    imageSrc: string;
+    focalY?: number;
+    kicker: string;
+    title: string;
+    subtitle: string;
+    paragraphs: string[];
+    entries?: Array<{ label: string; value: string; note?: string }>;
+    pageNum: number;
+    totalPages: number;
+  }): THREE.Texture {
+    const focalY = cfg.focalY ?? 0.5;
+
+    const drawLayout = (ctx: CanvasRenderingContext2D, loadedImg?: HTMLImageElement) => {
+      drawPaperBase(ctx, 'left', undefined, false);
+
+      // TOP HALF: Framed archival photograph
+      const fx = 92;
+      const fy = 74;
+      const fw = PW - fx * 2; // 584
+      const fh = 312;
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(54, 38, 30, 0.16)';
+      ctx.shadowBlur = 16;
+      ctx.shadowOffsetY = 5;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(fx, fy, fw, fh);
+      ctx.restore();
+
+      const pad = 12;
+      const ix = fx + pad;
+      const iy = fy + pad;
+      const iw = fw - pad * 2;
+      const ih = fh - pad * 2;
+
+      if (loadedImg && loadedImg.naturalWidth > 0) {
+        const imgAspect = loadedImg.naturalWidth / loadedImg.naturalHeight;
+        const boxAspect = iw / ih;
+        let sx = 0;
+        let sy = 0;
+        let sw = loadedImg.naturalWidth;
+        let sh = loadedImg.naturalHeight;
+        if (imgAspect > boxAspect) {
+          sw = loadedImg.naturalHeight * boxAspect;
+          sx = (loadedImg.naturalWidth - sw) * 0.5;
+        } else {
+          sh = loadedImg.naturalWidth / boxAspect;
+          sy = (loadedImg.naturalHeight - sh) * focalY;
+        }
+        ctx.drawImage(loadedImg, sx, sy, sw, sh, ix, iy, iw, ih);
+      } else {
+        ctx.fillStyle = '#ebe3d6';
+        ctx.fillRect(ix, iy, iw, ih);
+      }
+
+      ctx.strokeStyle = 'rgba(62, 48, 42, 0.18)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ix, iy, iw, ih);
+
+      // Minimalist linen tape corners
+      ctx.fillStyle = 'rgba(232, 222, 204, 0.85)';
+      ctx.save();
+      ctx.translate(fx + 14, fy + 14);
+      ctx.rotate(-0.68);
+      ctx.fillRect(-30, -9, 60, 18);
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(fx + fw - 14, fy + fh - 14);
+      ctx.rotate(-0.68);
+      ctx.fillRect(-30, -9, 60, 18);
+      ctx.restore();
+
+      // BOTTOM HALF: Editorial Description Below
+      const x = 92;
+      const maxW = PW - 184;
+      let y = 424;
+
+      ctx.fillStyle = '#8b6f76';
+      ctx.font = '600 16px "DM Sans", "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(cfg.kicker, x, y);
+      y += 36;
+
+      ctx.fillStyle = '#2d1f28';
+      ctx.font = '700 36px Georgia, "Times New Roman", serif';
+      ctx.fillText(cfg.title, x, y);
+      y += 25;
+
+      ctx.fillStyle = '#6f5c64';
+      ctx.font = 'italic 18.5px Georgia, "Times New Roman", serif';
+      ctx.fillText(cfg.subtitle, x, y);
+      y += 16;
+
+      ctx.fillStyle = 'rgba(116, 86, 98, 0.35)';
+      ctx.fillRect(x, y, maxW, 1.5);
+      y += 28;
+
+      ctx.fillStyle = '#3d2f36';
+      ctx.font = '400 20px Georgia, "Times New Roman", serif';
+      for (const para of cfg.paragraphs) {
+        y = wrapEditorialText(ctx, para, x, y, maxW, 27);
+        y += 10;
+      }
+
+      if (cfg.entries && cfg.entries.length > 0) {
+        y += 4;
+        for (let i = 0; i < cfg.entries.length; i++) {
+          const ent = cfg.entries[i];
+          if (y > PH - 120) break;
+          ctx.fillStyle = 'rgba(116, 86, 98, 0.2)';
+          ctx.fillRect(x, y, maxW, 1);
+          y += 22;
+
+          ctx.fillStyle = '#2d1f28';
+          ctx.font = '700 19.5px Georgia, "Times New Roman", serif';
+          ctx.fillText(ent.label, x, y);
+
+          ctx.fillStyle = '#7b636b';
+          ctx.font = '600 15.5px "DM Sans", "Segoe UI", system-ui, sans-serif';
+          ctx.textAlign = 'right';
+          ctx.fillText(ent.value, x + maxW, y);
+          ctx.textAlign = 'left';
+          y += 22;
+
+          if (ent.note && y <= PH - 104) {
+            ctx.fillStyle = '#5a4950';
+            ctx.font = '400 17.5px Georgia, "Times New Roman", serif';
+            y = wrapEditorialText(ctx, ent.note, x, y, maxW, 23);
+          }
+          y += 6;
+        }
+      }
+
+      drawMobileFolioNav(ctx, cfg.pageNum, cfg.totalPages);
+    };
+
+    const { tex, ctx } = makeCanvasTex((c) => drawLayout(c));
+    queueBookImage(cfg.imageSrc, (img) => {
+      drawLayout(ctx, img);
+      tex.needsUpdate = true;
+    });
+    return tex;
+  }
 
   function buildSingleCertificatePageTex(
     cert: CertificatePreviewItem | null,
     side: 'left' | 'right',
     folio: string,
     header?: { kicker: string; title: string },
+    mobileFooter?: { pageNum: number; totalPages: number },
   ): THREE.Texture {
     let loadedImg: HTMLImageElement | null = null;
     const hotspots: PageCertHotspot[] = [];
 
     const drawLayout = (ctx: CanvasRenderingContext2D) => {
-      drawPaperBase(ctx, side, folio, false);
+      drawPaperBase(ctx, side, mobileFooter ? undefined : folio, false);
       hotspots.length = 0;
 
       let zoneTop = 104;
@@ -613,19 +829,20 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
       if (cert) {
         hotspots.push({ cert, x0: mx, y0: my, x1: mx + mw, y1: my + mh });
       }
+      if (mobileFooter) {
+        drawMobileFolioNav(ctx, mobileFooter.pageNum, mobileFooter.totalPages);
+      }
     };
 
     const { tex, ctx } = makeCanvasTex((c) => drawLayout(c));
     pageHotspots.set(tex, hotspots);
 
     if (cert?.src) {
-      const img = new Image();
-      img.onload = () => {
+      queueBookImage(cert.src, (img) => {
         loadedImg = img;
         drawLayout(ctx);
         tex.needsUpdate = true;
-      };
-      img.src = cert.src;
+      });
     }
     return tex;
   }
@@ -634,6 +851,7 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     certs: Array<CertificatePreviewItem | null>,
     side: 'left' | 'right',
     folio: string,
+    mobileFooter?: { pageNum: number; totalPages: number },
   ): THREE.Texture {
     const slots: [CertificatePreviewItem | null, CertificatePreviewItem | null] = [
       certs[0] ?? null,
@@ -643,7 +861,7 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     const hotspots: PageCertHotspot[] = [];
 
     const drawLayout = (ctx: CanvasRenderingContext2D) => {
-      drawPaperBase(ctx, side, folio, false);
+      drawPaperBase(ctx, side, mobileFooter ? undefined : folio, false);
       hotspots.length = 0;
 
       // Two archival certificate image frames stacked cleanly per page (images only)
@@ -709,6 +927,9 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
           hotspots.push({ cert, x0: mx, y0: my, x1: mx + mw, y1: my + mh });
         }
       }
+      if (mobileFooter) {
+        drawMobileFolioNav(ctx, mobileFooter.pageNum, mobileFooter.totalPages);
+      }
     };
 
     const { tex, ctx } = makeCanvasTex((c) => drawLayout(c));
@@ -716,13 +937,11 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
 
     slots.forEach((cert, idx) => {
       if (!cert?.src) return;
-      const img = new Image();
-      img.onload = () => {
+      queueBookImage(cert.src, (img) => {
         loadedImgs[idx] = img;
         drawLayout(ctx);
         tex.needsUpdate = true;
-      };
-      img.src = cert.src;
+      });
     });
     return tex;
   }
@@ -819,28 +1038,28 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
   const texFlyleafLeft = buildPhotoPageTex(
     ABOUT_ME_PHOTO,
     'About Me',
-    'Developer, builder & interactive graphics enthusiast',
+    'Edrian C. Nieves  ·  Leon, Iloilo',
     '01',
     { orientation: 'portrait', focalY: 0.14 },
   );
   const texPage1Right = buildTextPageTex({
-    kicker: '01  ·  PROFILE',
+    kicker: '01  ·  ABOUT ME',
     title: 'About Me',
-    subtitle: 'Developer, Builder & Interactive Graphics Enthusiast',
+    subtitle: 'Edrian C. Nieves  ·  BSIT Student & Developer',
     paragraphs: [
-      'Hello — welcome to my personal journal. I design and build interactive web applications, clean software interfaces, and real-time 3D experiences.',
-      'I care deeply about craft: readable architecture, responsive layouts, and subtle visual details that make digital spaces feel calm and human.',
+      "Hi, I'm Edrian from Leon, Iloilo. I'm an IT student who enjoys building web and mobile apps, trying out game development, and figuring out how things work through hands-on coding.",
+      'Most of what I know came from late-night school projects, fixing bugs with classmates, and turning our ideas into real working apps that people can actually use.',
     ],
     entries: [
       {
-        label: 'Core Focus',
-        value: 'Full-Stack & 3D Web',
-        note: 'TypeScript, React, Three.js, WebGL shaders, and UI systems.',
+        label: 'What I Build',
+        value: 'Web, Mobile & Games',
+        note: 'Everyday apps and student projects using React, Flutter, Laravel, and Node.js.',
       },
       {
-        label: 'Approach',
-        value: 'Design + Engineering',
-        note: 'Bridging clean typography with fast, maintainable code.',
+        label: 'Based In',
+        value: 'Leon, Iloilo',
+        note: 'Always learning new tools, testing ideas, and building one project at a time.',
       },
     ],
     folio: '01',
@@ -849,29 +1068,29 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
   // Spread 2 (Stage 2): Left = Graduation Photo (3rd upload), Right = Graduated At
   const texPage2Left = buildPhotoPageTex(
     GRADUATION_PHOTO,
-    'Commencement',
-    'Academic milestone & capstone completion',
+    'Graduation Day',
+    'Western Institute of Technology  ·  Class of 2026',
     '02',
     { orientation: 'portrait', focalY: 0.16 },
   );
   const texPage2Right = buildTextPageTex({
     kicker: '02  ·  EDUCATION',
     title: 'Graduated At',
-    subtitle: 'Bachelor of Science in Computer Science',
+    subtitle: 'Western Institute of Technology  ·  BSIT (2026)',
     paragraphs: [
-      'Completed my undergraduate degree with a strong foundation in algorithms, software systems, human-computer interaction, and computer graphics.',
-      'My senior capstone focused on real-time interactive web rendering and clean user experience design from architecture through final presentation.',
+      'I finished my Bachelor of Science in Information Technology at Western Institute of Technology and graduated with High Distinction in 2026.',
+      'College was where I learned the basics of programming, databases, and teamwork — from our early coding exercises to building StudentFlow and our capstone game, CHEMQuest.',
     ],
     entries: [
       {
-        label: 'University',
-        value: 'BS Computer Science',
-        note: 'Focus in Software Engineering, Graphics & Interactive Systems.',
+        label: 'School & Degree',
+        value: 'BSIT  ·  WIT',
+        note: 'Graduated with High Distinction at Western Institute of Technology.',
       },
       {
-        label: 'Capstone Project',
-        value: 'Completed',
-        note: 'Interactive 3D web platform with custom rendering pipeline.',
+        label: 'College Highlights',
+        value: 'Best Capstone',
+        note: 'Won Best Capstone Project for CHEMQuest and built full-stack school projects.',
       },
     ],
     folio: '02',
@@ -881,28 +1100,28 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
   const texPage3Left = buildPhotoPageTex(
     INTERNSHIP_PHOTO,
     'My Internship',
-    'Shipping production software & learning with the team',
+    'BILT Information Technology Solutions  ·  Villa, Iloilo',
     '03',
     { orientation: 'landscape' },
   );
   const texPage3Right = buildTextPageTex({
-    kicker: '03  ·  EXPERIENCE',
+    kicker: '03  ·  INTERNSHIP',
     title: 'My Internship',
-    subtitle: 'Software Engineering Intern  ·  Product & Web Team',
+    subtitle: 'BILT Information Technology Solutions  ·  Dec 2025 – Mar 2026',
     paragraphs: [
-      'During my internship, I worked alongside senior engineers to build user-facing features, fix production edge cases, and refine component workflows.',
-      'Beyond writing code, I learned how to ship thoughtfully — participating in daily standups, structured code reviews, and real deployment pipelines.',
+      "I spent my internship as a Full-Stack Developer Intern at BILT Information Technology Solutions in Villa, Iloilo, experiencing what it's like to build software outside the classroom.",
+      'I helped the team put together internal dashboards, turned Figma designs into responsive websites for clients, and learned how real projects are tested and maintained.',
     ],
     entries: [
       {
-        label: 'Frontend Delivery',
-        value: 'UI Components',
-        note: 'Implemented responsive views and interactive states across core screens.',
+        label: 'Company',
+        value: 'BILT IT Solutions',
+        note: 'Full-Stack Developer Intern in Villa, Iloilo from December 2025 to March 2026.',
       },
       {
-        label: 'Engineering Habits',
-        value: 'Git & Reviews',
-        note: 'Collaborated on pull requests, testing, and performance tuning.',
+        label: 'What I Learned',
+        value: 'Real Team Work',
+        note: 'Building client pages, connecting backend data, and working closely with a team.',
       },
     ],
     folio: '03',
@@ -974,6 +1193,112 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     pageTextures.push({ front: rightTex, back: nextLeft });
   }
   const totalTurns = pageTextures.length;
+
+  // Lazy mobile-only single-page diary textures (rendered on LEFT page: image above, description below)
+  // Desktop never builds or touches these textures.
+  let mobilePagesCache: THREE.Texture[] | null = null;
+  function getMobilePages(): THREE.Texture[] {
+    if (mobilePagesCache) return mobilePagesCache;
+    const totalMobilePages = 3 + certPages.length;
+    const pages: THREE.Texture[] = [
+      buildMobileCombinedPageTex({
+        imageSrc: ABOUT_ME_PHOTO,
+        focalY: 0.14,
+        kicker: '01  ·  ABOUT ME',
+        title: 'About Me',
+        subtitle: 'Edrian C. Nieves  ·  BSIT Student & Developer',
+        paragraphs: [
+          "Hi, I'm Edrian from Leon, Iloilo. I'm an IT student who enjoys building web and mobile apps, trying out game development, and figuring out how things work through hands-on coding.",
+          'Most of what I know came from late-night school projects, fixing bugs with classmates, and turning our ideas into real working apps that people can actually use.',
+        ],
+        entries: [
+          {
+            label: 'What I Build',
+            value: 'Web, Mobile & Games',
+            note: 'Everyday apps and student projects using React, Flutter, Laravel, and Node.js.',
+          },
+          {
+            label: 'Based In',
+            value: 'Leon, Iloilo',
+            note: 'Always learning new tools, testing ideas, and building one project at a time.',
+          },
+        ],
+        pageNum: 1,
+        totalPages: totalMobilePages,
+      }),
+      buildMobileCombinedPageTex({
+        imageSrc: GRADUATION_PHOTO,
+        focalY: 0.16,
+        kicker: '02  ·  EDUCATION',
+        title: 'Graduated At',
+        subtitle: 'Western Institute of Technology  ·  BSIT (2026)',
+        paragraphs: [
+          'I finished my Bachelor of Science in Information Technology at Western Institute of Technology and graduated with High Distinction in 2026.',
+          'College was where I learned the basics of programming, databases, and teamwork — from our early coding exercises to building StudentFlow and our capstone game, CHEMQuest.',
+        ],
+        entries: [
+          {
+            label: 'School & Degree',
+            value: 'BSIT  ·  WIT',
+            note: 'Graduated with High Distinction at Western Institute of Technology.',
+          },
+          {
+            label: 'College Highlights',
+            value: 'Best Capstone',
+            note: 'Won Best Capstone Project for CHEMQuest and built full-stack school projects.',
+          },
+        ],
+        pageNum: 2,
+        totalPages: totalMobilePages,
+      }),
+      buildMobileCombinedPageTex({
+        imageSrc: INTERNSHIP_PHOTO,
+        focalY: 0.42,
+        kicker: '03  ·  INTERNSHIP',
+        title: 'My Internship',
+        subtitle: 'BILT Information Technology Solutions  ·  Dec 2025 – Mar 2026',
+        paragraphs: [
+          "I spent my internship as a Full-Stack Developer Intern at BILT Information Technology Solutions in Villa, Iloilo, experiencing what it's like to build software outside the classroom.",
+          'I helped the team put together internal dashboards, turned Figma designs into responsive websites for clients, and learned how real projects are tested and maintained.',
+        ],
+        entries: [
+          {
+            label: 'Company',
+            value: 'BILT IT Solutions',
+            note: 'Full-Stack Developer Intern in Villa, Iloilo from December 2025 to March 2026.',
+          },
+          {
+            label: 'What I Learned',
+            value: 'Real Team Work',
+            note: 'Building client pages, connecting backend data, and working closely with a team.',
+          },
+        ],
+        pageNum: 3,
+        totalPages: totalMobilePages,
+      }),
+    ];
+
+    for (let i = 0; i < certPages.length; i++) {
+      const spec = certPages[i];
+      const pageNum = 4 + i;
+      const folio = String(pageNum).padStart(2, '0');
+      const mobileFooter = { pageNum, totalPages: totalMobilePages };
+      if (spec.kind === 'single') {
+        pages.push(
+          buildSingleCertificatePageTex(spec.cert, 'left', folio, spec.header, mobileFooter),
+        );
+      } else {
+        pages.push(buildCertificateGalleryPageTex(spec.certs, 'left', folio, mobileFooter));
+      }
+    }
+
+    mobilePagesCache = pages;
+    return pages;
+  }
+
+  function isMobileBookMode(): boolean {
+    return Boolean(isMobileViewport?.());
+  }
 
   const matCloth = new THREE.MeshStandardMaterial({
     color: linearHex(0x73447b),
@@ -1525,12 +1850,22 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
   const rowArcLift = new Float32Array(TURN_SEGS_U + 1);
   const rowTheta = new Float32Array(TURN_SEGS_U + 1);
 
+  const MOBILE_TURN_EDGE_T = 0.34;
+
+  function easeMobilePageTurn(u: number): number {
+    const c = Math.max(0.0, Math.min(1.0, u));
+    const outCurve = 1.0 - Math.pow(1.0 - c, 2.75);
+    const sineCurve = 0.5 * (1.0 - Math.cos(Math.PI * c));
+    return 0.55 * outCurve + 0.45 * sineCurve;
+  }
+
   function updateTurningSheet(
     tTurn: number,
     openAmt: number,
     hRight: number,
     hLeft: number,
     dir = 1,
+    mobileStyle = false,
   ) {
     const gx = -SPINE_ARC * 0.5 * openAmt;
     const effWR = W - OVERHANG - gx - 0.001 * openAmt;
@@ -1539,7 +1874,12 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     const bArc = smoothstep(0.0, 0.12, tTurn) * smoothstep(1.0, 0.88, tTurn);
     const clearOff = 0.00014 + 0.0007 * bArc;
     // Distance from overhead bookOpen camera (ty + 0.228) to open page plane (ty + 0.014)
-    const CAM_DIST = 0.214;
+    const camDist = mobileStyle
+      ? Math.max(0.2, camera.position.y - (bookGroup.position.y + 0.014))
+      : 0.214;
+    const diagAmp = mobileStyle ? 0.115 : 0.075;
+    const bendAmp = mobileStyle ? 0.4 : 0.36;
+    const archScale = mobileStyle ? 0.21 : 0.25;
 
     function writeSheet(geo: THREE.PlaneGeometry, nOff: number) {
       const isFront = geo === turnGeoF;
@@ -1552,7 +1892,7 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
         const zBase = (-0.5 + vFrac) * PAGE_D;
 
         // Subtle diagonal thumb-lead curl: bottom edge leads the turn slightly
-        const diagSkew = 0.075 * env * (vFrac - 0.45);
+        const diagSkew = diagAmp * env * (vFrac - 0.45);
         const tRow = Math.max(0.0, Math.min(1.0, tTurn + (dir >= 0 ? diagSkew : -diagSkew)));
         const rowEnv = Math.sin(tRow * Math.PI);
         const ds = (effWR * (1.0 - tRow) + effWL * tRow) / TURN_SEGS_U;
@@ -1565,15 +1905,15 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
           // Smooth S-curve rolling bend wave along u so the sheet rolls across instead of swinging like a rigid plank
           const bendLead =
             dir >= 0
-              ? (0.48 - Math.pow(uMid, 0.85)) * 0.36 * rowEnv
-              : (Math.pow(uMid, 0.85) - 0.48) * 0.36 * rowEnv;
+              ? (0.48 - Math.pow(uMid, 0.85)) * bendAmp * rowEnv
+              : (Math.pow(uMid, 0.85) - 0.48) * bendAmp * rowEnv;
           const uProg = smoothstep(0.0, 1.0, Math.max(0.0, Math.min(1.0, tRow + bendLead)));
           const theta = uProg * Math.PI;
           rowTheta[col] = theta;
 
           rowArcX[col] = rowArcX[col - 1] + Math.cos(theta) * ds;
           // Low-profile flexible paper arch (peaks ~2.6cm above the spread)
-          rowArcLift[col] = rowArcLift[col - 1] + Math.sin(theta) * ds * 0.25;
+          rowArcLift[col] = rowArcLift[col - 1] + Math.sin(theta) * ds * archScale;
         }
         rowTheta[0] = rowTheta[1];
 
@@ -1591,7 +1931,7 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
 
           // Compensate horizontal & vertical coordinates for height lift toward the close overhead camera
           // so the turning page never magnifies/balloons in perspective while mid-air
-          const perspComp = Math.max(0.78, (CAM_DIST - totalLift * 0.96) / CAM_DIST);
+          const perspComp = Math.max(0.78, (camDist - totalLift * 0.96) / camDist);
           const compX = gx + (arcX - gx) * perspComp;
           const compZ = zBase * perspComp;
 
@@ -1635,6 +1975,18 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
   scene.add(bookGroup);
 
   function applySpreadTextures(spreadIdx: number) {
+    if (isMobileBookMode()) {
+      const mobilePages = getMobilePages();
+      const idx = Math.max(0, Math.min(mobilePages.length - 1, spreadIdx - 1));
+      matLeftTop.map = mobilePages[idx];
+      matLeftTop.color.setHex(0xffffff);
+      matLeftTop.needsUpdate = true;
+
+      matRightTop.map = texBaseRight;
+      matRightTop.needsUpdate = true;
+      return;
+    }
+
     const turned = Math.max(0, Math.min(totalTurns, spreadIdx - 1));
     if (turned === 0) {
       matLeftTop.map = texFlyleafLeft;
@@ -1659,6 +2011,8 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
   let turnDir = 1;
   let turnProgress = 0;
   let turnPageIdx = 0;
+  let turnIsMobile = false;
+  let mobileTurnU = 0;
 
   // Initialize closed state immediately
   updateCoverMesh(0.0);
@@ -1710,12 +2064,89 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     return null;
   }
 
+  function startMobilePageTurn(direction: 'next' | 'prev'): boolean {
+    if (stage < 1 || turnActive || !isMobileBookMode()) return false;
+    const mobilePages = getMobilePages();
+    const mobileTurns = Math.max(1, mobilePages.length - 1);
+
+    if (direction === 'prev') {
+      if (stage <= 1) {
+        stage = 0;
+        bedroomAudio.playBookClose();
+        onZoomClosed();
+        return true;
+      }
+      const curIdx = stage - 1;
+      const prevIdx = stage - 2;
+      stage -= 1;
+      turnActive = true;
+      bedroomAudio.playPageFlip();
+      turnIsMobile = true;
+      turnDir = -1;
+      turnProgress = 1.0;
+      mobileTurnU = 0.0;
+      turnPageIdx = prevIdx;
+      matTurnFront.map = texBaseRight;
+      matTurnBack.map = mobilePages[curIdx];
+      matTurnFront.needsUpdate = true;
+      matTurnBack.needsUpdate = true;
+
+      matLeftTop.map = mobilePages[prevIdx];
+      matLeftTop.color.setHex(0xffffff);
+      matLeftTop.needsUpdate = true;
+      matRightTop.map = texBaseRight;
+      matRightTop.needsUpdate = true;
+
+      const oa = easeInOutCubic(openProgress);
+      const ls = 0.34 + 0.32 * (curIdx / mobileTurns);
+      updateTurningSheet(1.0, oa, INNER_H * (1.0 - ls), INNER_H * ls, -1, true);
+      turnGroup.visible = true;
+      return true;
+    }
+
+    if (stage >= mobilePages.length) {
+      stage = 0;
+      bedroomAudio.playBookClose();
+      onZoomClosed();
+      return true;
+    }
+
+    const curIdx = stage - 1;
+    const nextIdx = stage;
+    stage += 1;
+    turnActive = true;
+    bedroomAudio.playPageFlip();
+    turnIsMobile = true;
+    turnDir = 1;
+    turnProgress = MOBILE_TURN_EDGE_T;
+    mobileTurnU = 0.0;
+    turnPageIdx = curIdx;
+    matTurnFront.map = texBaseRight;
+    matTurnBack.map = mobilePages[nextIdx];
+    matTurnFront.needsUpdate = true;
+    matTurnBack.needsUpdate = true;
+
+    matLeftTop.map = mobilePages[curIdx];
+    matLeftTop.color.setHex(0xffffff);
+    matLeftTop.needsUpdate = true;
+    matRightTop.map = texBaseRight;
+    matRightTop.needsUpdate = true;
+
+    const oa = easeInOutCubic(openProgress);
+    const ls = 0.34 + 0.32 * (curIdx / mobileTurns);
+    updateTurningSheet(MOBILE_TURN_EDGE_T, oa, INNER_H * (1.0 - ls), INNER_H * ls, 1, true);
+    turnGroup.visible = true;
+    return true;
+  }
+
   function handlePointerUp(clientX: number, clientY: number): boolean {
     const hit = hitTest(clientX, clientY);
     if (!hit || turnActive) return false;
 
     if (stage === 0) {
+      ensureBookImagesLoaded();
       stage = 1;
+      bedroomAudio.playBookOpen();
       applySpreadTextures(1);
       onZoomOpen();
       return true;
@@ -1730,14 +2161,25 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     localPt.copy(hit.point);
     bookGroup.worldToLocal(localPt);
     const gxMid = -SPINE_ARC * 0.5;
+
+    if (isMobileBookMode()) {
+      const effWL = W - OVERHANG + SPINE_ARC * 0.5;
+      const leftMinX = gxMid - effWL;
+      const fracX = (localPt.x - leftMinX) / Math.max(1e-4, effWL);
+      return startMobilePageTurn(fracX < 0.36 ? 'prev' : 'next');
+    }
+
     if (localPt.x < gxMid) {
       if (stage === 1) {
         stage = 0;
+        bedroomAudio.playBookClose();
         onZoomClosed();
       } else {
         const pIdx = stage - 2;
         stage -= 1;
         turnActive = true;
+        bedroomAudio.playPageFlip();
+        turnIsMobile = false;
         turnDir = -1;
         turnProgress = 1.0;
         turnPageIdx = pIdx;
@@ -1752,17 +2194,20 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
 
         const oa = easeInOutCubic(openProgress);
         const ls = 0.34 + 0.32 * ((pIdx + 1) / totalTurns);
-        updateTurningSheet(1.0, oa, INNER_H * (1.0 - ls), INNER_H * ls, -1);
+        updateTurningSheet(1.0, oa, INNER_H * (1.0 - ls), INNER_H * ls, -1, false);
         turnGroup.visible = true;
       }
     } else {
       if (stage >= totalTurns + 1) {
         stage = 0;
+        bedroomAudio.playBookClose();
         onZoomClosed();
       } else {
         const pIdx = stage - 1;
         stage += 1;
         turnActive = true;
+        bedroomAudio.playPageFlip();
+        turnIsMobile = false;
         turnDir = 1;
         turnProgress = 0.0;
         turnPageIdx = pIdx;
@@ -1778,7 +2223,7 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
 
         const oa = easeInOutCubic(openProgress);
         const ls = 0.34 + 0.32 * (pIdx / totalTurns);
-        updateTurningSheet(0.0, oa, INNER_H * (1.0 - ls), INNER_H * ls, 1);
+        updateTurningSheet(0.0, oa, INNER_H * (1.0 - ls), INNER_H * ls, 1, false);
         turnGroup.visible = true;
       }
     }
@@ -1788,17 +2233,38 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
   return {
     group: bookGroup,
     openFromHud() {
+      ensureBookImagesLoaded();
       if (stage === 0) {
         stage = 1;
+        bedroomAudio.playBookOpen();
         applySpreadTextures(1);
+      } else {
+        applySpreadTextures(stage);
       }
     },
     closeFromHud() {
       if (stage !== 0) {
         stage = 0;
+        bedroomAudio.playBookClose();
         turnActive = false;
+        turnIsMobile = false;
         turnGroup.visible = false;
+        matLeftTop.color.setHex(0xffffff);
       }
+    },
+    syncViewportMode() {
+      if (stage >= 1) {
+        turnActive = false;
+        turnIsMobile = false;
+        turnGroup.visible = false;
+        matLeftTop.color.setHex(0xffffff);
+        const maxStage = isMobileBookMode() ? getMobilePages().length : totalTurns + 1;
+        stage = Math.max(1, Math.min(maxStage, stage));
+        applySpreadTextures(stage);
+      }
+    },
+    turnPage(direction: 'next' | 'prev') {
+      return startMobilePageTurn(direction);
     },
     hitTest,
     hitCertificate,
@@ -1820,32 +2286,63 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
 
       const openAmt = easeInOutCubic(openProgress);
       const hTotal = INNER_H;
+      const activeTurns = isMobileBookMode()
+        ? Math.max(1, getMobilePages().length - 1)
+        : totalTurns;
 
-      let liveTurned = Math.max(0, Math.min(totalTurns, stage - 1));
+      let liveTurned = Math.max(0, Math.min(activeTurns, stage - 1));
       let te = 0.0;
       let turnJustEnded = false;
 
       if (turnActive) {
-        turnProgress += turnDir * dt * 1.6;
-        if (turnDir > 0 && turnProgress >= 1.0) {
-          turnProgress = 1.0;
-          turnActive = false;
-          turnGroup.visible = false;
-          applySpreadTextures(stage);
-          turnJustEnded = true;
-        } else if (turnDir < 0 && turnProgress <= 0.0) {
-          turnProgress = 0.0;
-          turnActive = false;
-          turnGroup.visible = false;
-          applySpreadTextures(stage);
-          turnJustEnded = true;
+        if (turnIsMobile) {
+          const speed = turnDir > 0 ? 2.0 : 2.15;
+          mobileTurnU += dt * speed;
+          if (mobileTurnU >= 1.0) {
+            mobileTurnU = 1.0;
+            turnActive = false;
+            turnIsMobile = false;
+            turnGroup.visible = false;
+            matLeftTop.color.setHex(0xffffff);
+            applySpreadTextures(stage);
+            turnJustEnded = true;
+          } else {
+            const eased = easeMobilePageTurn(mobileTurnU);
+            te =
+              turnDir > 0
+                ? MOBILE_TURN_EDGE_T + (1.0 - MOBILE_TURN_EDGE_T) * eased
+                : 1.0 - (1.0 - MOBILE_TURN_EDGE_T) * eased;
+            liveTurned = turnPageIdx + (turnDir > 0 ? eased : 1.0 - eased);
+            // Soft warm ambient shadow cast onto the underlying page as the sheet sweeps across
+            const shadowAmt = Math.sin(mobileTurnU * Math.PI);
+            matLeftTop.color.setRGB(
+              1.0 - 0.095 * shadowAmt,
+              1.0 - 0.115 * shadowAmt,
+              1.0 - 0.125 * shadowAmt,
+            );
+          }
         } else {
-          te = easeInOutCubic(Math.max(0, Math.min(1, turnProgress)));
-          liveTurned = turnPageIdx + te;
+          turnProgress += turnDir * dt * 1.6;
+          if (turnDir > 0 && turnProgress >= 1.0) {
+            turnProgress = 1.0;
+            turnActive = false;
+            turnGroup.visible = false;
+            applySpreadTextures(stage);
+            turnJustEnded = true;
+          } else if (turnDir < 0 && turnProgress <= 0.0) {
+            turnProgress = 0.0;
+            turnActive = false;
+            turnGroup.visible = false;
+            applySpreadTextures(stage);
+            turnJustEnded = true;
+          } else {
+            te = easeInOutCubic(Math.max(0, Math.min(1, turnProgress)));
+            liveTurned = turnPageIdx + te;
+          }
         }
       }
 
-      const turnedFrac = Math.max(0.0, Math.min(1.0, liveTurned / totalTurns));
+      const turnedFrac = Math.max(0.0, Math.min(1.0, liveTurned / activeTurns));
       const leftShare = 0.34 + 0.32 * turnedFrac;
       const hRight = openAmt < 0.04 ? hTotal : hTotal * (1.0 - leftShare);
       const hLeft = openAmt < 0.04 ? 0.0004 : hTotal * leftShare;
@@ -1862,10 +2359,13 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
         }
       }
       if (turnActive) {
-        updateTurningSheet(te, openAmt, hRight, hLeft, turnDir);
+        updateTurningSheet(te, openAmt, hRight, hLeft, turnDir, turnIsMobile);
       }
     },
     dispose() {
+      bookDisposed = true;
+      window.clearTimeout(idlePrefetchTimer);
+      deferredImageTasks.length = 0;
       disposableGeometries.forEach((g) => g.dispose());
       disposableMaterials.forEach((m) => m.dispose());
       disposableTextures.forEach((t) => t.dispose());

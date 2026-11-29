@@ -8,6 +8,7 @@ export const DESKTOP_WORKAREA_H = MONITOR_VIRTUAL_H - MONITOR_TASKBAR_H;
 
 export const DESKTOP_FONT_STACK =
   '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+export const DESKTOP_WALLPAPER_URL = '/assets/desktop-wallpaper.webp?v=3';
 
 export const DEFAULT_ICON_POSITIONS: Record<DesktopAppId, DesktopIconPos> = {
   pockettrades: { x: 24, y: 24 },

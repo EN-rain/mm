@@ -11,6 +11,10 @@ import type {
 } from '../types/scene';
 import { createPostProcessPipeline, type PostProcessPipeline } from './postProcess';
 import { createHardcoverBookRig, type BookRigController } from './bookRig';
+import { createCozyKotatsuRig, type KotatsuRigController } from './kotatsuRig';
+import { createMedicalShelfRig, type MedicalShelfRigController } from './medicalShelfRig';
+import { createPianoRig, type PianoRigController } from './pianoRig';
+import { createCornerPropsRig, type CornerPropsRigController } from './cornerPropsRig';
 import { createMonitorOS, type MonitorOSController } from './monitorOS';
 import { createPhoneRig, type PhoneRigController } from './phoneRig';
 import { createExploreController, type ExploreController } from './exploreController';
@@ -24,6 +28,7 @@ import { computeSceneRenderPlan } from './renderDemand';
 import {
   computeAdaptedCameraPose,
   getBaseCameraFov,
+  isMobileCameraViewport,
   type AdaptedCameraMode,
 } from './mobileCamera';
 
@@ -73,6 +78,10 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private windowSun: THREE.SpotLight;
 
   private bookRig: BookRigController | null = null;
+  private kotatsuRig: KotatsuRigController | null = null;
+  private medicalShelfRig: MedicalShelfRigController | null = null;
+  private pianoRig: PianoRigController | null = null;
+  private cornerPropsRig: CornerPropsRigController | null = null;
   private monitorOS: MonitorOSController | null = null;
   private phoneRig: PhoneRigController | null = null;
   private exploreCtrl: ExploreController | null = null;
@@ -107,11 +116,26 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private disposed = false;
   private worksSettledFrames = 0;
   private sceneDirty = true;
+  private perfLastEmitTime = performance.now();
+  private perfSampleFrames = 0;
+  private perfWorkMsAcc = 0;
+  private lastEmittedFps = -1;
+  private lastEmittedCpu = -1;
 
   private markSceneDirty() {
     this.sceneDirty = true;
     this.worksSettledFrames = 0;
   }
+
+  private onWebGLContextLost = (e: Event) => {
+    e.preventDefault();
+    this.callbacks.onWebGLError?.('WebGL graphics context was interrupted.');
+  };
+
+  private onWebGLContextRestored = () => {
+    this.callbacks.onWebGLError?.(null);
+    this.markSceneDirty();
+  };
 
   constructor(container: HTMLDivElement, callbacks: SceneCallbacks) {
     this.container = container;
@@ -122,8 +146,10 @@ export class BedroomSceneController implements BedroomSceneHandle {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xf6d8e2);
 
+    THREE.Cache.enabled = true;
+
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: false,
       powerPreference: 'high-performance',
     });
     const dpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
@@ -135,6 +161,12 @@ export class BedroomSceneController implements BedroomSceneHandle {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     // Windowsill sunlight & props are static: bake shadow map once instead of re-rendering 60x/sec
     this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onWebGLContextLost, false);
+    this.renderer.domElement.addEventListener(
+      'webglcontextrestored',
+      this.onWebGLContextRestored,
+      false,
+    );
     this.container.appendChild(this.renderer.domElement);
 
     // Camera & OrbitControls (locked to hover parallax / scripted views)
@@ -263,7 +295,11 @@ export class BedroomSceneController implements BedroomSceneHandle {
       cancelAnimationFrame(this.frameId);
       window.clearTimeout(this.timerId);
     } else if (!this.disposed) {
-      this.lastFrameTime = performance.now();
+      const now = performance.now();
+      this.lastFrameTime = now;
+      this.perfLastEmitTime = now;
+      this.perfSampleFrames = 0;
+      this.perfWorkMsAcc = 0;
       this.markSceneDirty();
       this.scheduleNextFrame();
     }
@@ -287,14 +323,42 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private onCanvasPointerUp = (e: PointerEvent) => {
     const isLocked =
       this.isExploreMode() && document.pointerLockElement === this.renderer.domElement;
-    const dist = isLocked ? 0 : Math.hypot(e.clientX - this.downX, e.clientY - this.downY);
+    const dx = e.clientX - this.downX;
+    const dy = e.clientY - this.downY;
+    const dist = isLocked ? 0 : Math.hypot(dx, dy);
+
+    // Allow horizontal swipe left/right on mobile to flip open diary pages smoothly
+    if (
+      !isLocked &&
+      this.camMode === 'bookOpen' &&
+      !this.isPhoneBlockingMonitor() &&
+      isMobileCameraViewport(window.innerWidth, window.innerHeight) &&
+      Math.abs(dx) >= 34 &&
+      Math.abs(dx) > Math.abs(dy) * 1.25
+    ) {
+      if (this.bookRig?.turnPage(dx < 0 ? 'next' : 'prev')) {
+        this.markSceneDirty();
+      }
+      return;
+    }
+
     if (dist >= 6) return;
 
     const px = isLocked ? window.innerWidth * 0.5 : e.clientX;
     const py = isLocked ? window.innerHeight * 0.5 : e.clientY;
 
-    // 1. Smartphone Contacts screen (always active when raised)
-    if (this.phoneRig?.handlePointerUp(px, py)) {
+    // 1. Smartphone Contacts screen (exclusive when raised/closing — never fall through to monitor/book behind it)
+    if (this.isPhoneBlockingMonitor()) {
+      if (this.phoneRig?.handlePointerUp(px, py)) {
+        return;
+      }
+      if (
+        !isLocked &&
+        this.isPhoneContactsOpen() &&
+        !this.phoneRig?.hitBody(px, py)
+      ) {
+        this.setPhoneContactsOpen(false);
+      }
       return;
     }
 
@@ -329,10 +393,17 @@ export class BedroomSceneController implements BedroomSceneHandle {
   };
 
   private onCanvasPointerMove = (e: PointerEvent) => {
-    if (e.buttons !== 0) return;
+    if (e.buttons !== 0 || this.camFly !== null) return;
+    if (
+      this.camMode === 'works' &&
+      this.lastMonitorRect !== null &&
+      !this.isPhoneBlockingMonitor()
+    ) {
+      return;
+    }
 
     const now = performance.now();
-    if (now - this.lastHoverCheck < 20) return;
+    if (now - this.lastHoverCheck < 24) return;
     this.lastHoverCheck = now;
 
     const isExplore = this.isExploreMode();
@@ -340,9 +411,9 @@ export class BedroomSceneController implements BedroomSceneHandle {
     const px = isLocked ? window.innerWidth * 0.5 : e.clientX;
     const py = isLocked ? window.innerHeight * 0.5 : e.clientY;
 
-    const hitPhone = this.phoneRig?.handlePointerMove(px, py) ?? false;
-    if (hitPhone) {
-      this.renderer.domElement.style.cursor = 'pointer';
+    if (this.isPhoneBlockingMonitor()) {
+      const hitPhone = this.phoneRig?.handlePointerMove(px, py) ?? false;
+      this.renderer.domElement.style.cursor = hitPhone ? 'pointer' : 'default';
       return;
     }
 
@@ -381,7 +452,14 @@ export class BedroomSceneController implements BedroomSceneHandle {
       return computeAdaptedCameraPose('bookOpen', this.bookOpenCamPos, this.bookOpenCamTarget, w, h, fov);
     }
     if (mode === 'works' && this.monitorOS) {
-      return computeAdaptedCameraPose('works', this.monitorOS.worksCamPos, this.monitorOS.worksCamTarget, w, h, fov);
+      const useMobileAppsPose = isMobileCameraViewport(w, h);
+      const basePos = useMobileAppsPose
+        ? this.monitorOS.mobileWorksCamPos
+        : this.monitorOS.worksCamPos;
+      const baseTarget = useMobileAppsPose
+        ? this.monitorOS.mobileWorksCamTarget
+        : this.monitorOS.worksCamTarget;
+      return computeAdaptedCameraPose('works', basePos, baseTarget, w, h, fov);
     }
     return computeAdaptedCameraPose('default', this.defaultCamPos, this.defaultCamTarget, w, h, fov);
   }
@@ -396,6 +474,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
       this.camera.fov = nextBaseFov;
     }
     this.camera.updateProjectionMatrix();
+    this.bookRig?.syncViewportMode();
     if (this.camMode !== 'explore') {
       const adapted = this.getAdaptedPose(this.camMode);
       if (this.camFly) {
@@ -577,9 +656,8 @@ export class BedroomSceneController implements BedroomSceneHandle {
           }
         });
 
-        const box = new THREE.Box3().setFromObject(roomRoot);
-        const center = box.getCenter(new THREE.Vector3());
-        roomRoot.position.set(-center.x, -box.min.y, -center.z);
+        // Preserve exact original roomRoot alignment after stripping hidden meshes from mita_bedroom.glb
+        roomRoot.position.set(0.011380113449488416, 2.0919715932253498, -0.0029819992794433148);
         this.scene.add(roomRoot);
         roomRoot.updateMatrixWorld(true);
 
@@ -595,19 +673,25 @@ export class BedroomSceneController implements BedroomSceneHandle {
           });
         }
 
-        // Compute exact world vertex bounds from visible room meshes (Box3.setFromObject inflates rotated meshes vertically by ~2m!)
-        const exactBox = new THREE.Box3();
+        // Compute exact world floor height from visible room meshes, skipping upper meshes via local boundingBox culling
+        let exactFloorY = Infinity;
         const vertTmp = new THREE.Vector3();
+        const meshWorldBox = new THREE.Box3();
         roomRoot.traverse((obj) => {
           const m = obj as THREE.Mesh;
           if (!m.isMesh || !m.visible || !m.geometry?.attributes?.position) return;
+          if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+          if (m.geometry.boundingBox) {
+            meshWorldBox.copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld);
+            if (meshWorldBox.min.y >= exactFloorY) return;
+          }
           const posAttr = m.geometry.attributes.position as THREE.BufferAttribute;
           for (let i = 0; i < posAttr.count; i++) {
             vertTmp.fromBufferAttribute(posAttr, i).applyMatrix4(m.matrixWorld);
-            exactBox.expandByPoint(vertTmp);
+            if (vertTmp.y < exactFloorY) exactFloorY = vertTmp.y;
           }
         });
-        const exactFloorY = exactBox.min.y;
+        if (!Number.isFinite(exactFloorY)) exactFloorY = 0;
 
         // Place floating dust motes inside the actual room volume above the floor
         this.dustMotes.position.y = exactFloorY;
@@ -715,43 +799,123 @@ export class BedroomSceneController implements BedroomSceneHandle {
           if (!activeTexs.has(tex)) tex.dispose();
         });
 
-        // Compute exact tabletop center & height from mesh_274
+        // Compute exact tabletop center, footprint & height from mesh_274, then swap it for our Cozy Kotatsu
         const tableObj = roomRoot.getObjectByName('mesh_274') as THREE.Mesh | undefined;
         let tx = 1.05;
         let ty = 0.372;
         let tz = -0.027;
+        let tableWidthX = 0.62;
+        let tableDepthZ = 0.62;
         if (tableObj?.geometry?.attributes?.position) {
           const posAttr = tableObj.geometry.attributes.position as THREE.BufferAttribute;
           const v = new THREE.Vector3();
-          let minX = Infinity;
-          let maxX = -Infinity;
           let maxY = -Infinity;
-          let minZ = Infinity;
-          let maxZ = -Infinity;
           for (let i = 0; i < posAttr.count; i++) {
             v.fromBufferAttribute(posAttr, i).applyMatrix4(tableObj.matrixWorld);
-            if (v.x < minX) minX = v.x;
-            if (v.x > maxX) maxX = v.x;
             if (v.y > maxY) maxY = v.y;
-            if (v.z < minZ) minZ = v.z;
-            if (v.z > maxZ) maxZ = v.z;
           }
           let sumX = 0;
           let sumZ = 0;
+          let topMinX = Infinity;
+          let topMaxX = -Infinity;
+          let topMinZ = Infinity;
+          let topMaxZ = -Infinity;
           let topCount = 0;
           for (let i = 0; i < posAttr.count; i++) {
             v.fromBufferAttribute(posAttr, i).applyMatrix4(tableObj.matrixWorld);
             if (v.y >= maxY - 0.015) {
               sumX += v.x;
               sumZ += v.z;
+              if (v.x < topMinX) topMinX = v.x;
+              if (v.x > topMaxX) topMaxX = v.x;
+              if (v.z < topMinZ) topMinZ = v.z;
+              if (v.z > topMaxZ) topMaxZ = v.z;
               topCount++;
             }
           }
-          tx = topCount > 0 ? sumX / topCount : (minX + maxX) * 0.5;
-          ty = maxY;
-          tz = topCount > 0 ? sumZ / topCount : (minZ + maxZ) * 0.5;
+          if (topCount > 0) {
+            tx = sumX / topCount;
+            ty = maxY;
+            tz = sumZ / topCount;
+            tableWidthX = Math.max(0.54, topMaxX - topMinX);
+            tableDepthZ = Math.max(0.54, topMaxZ - topMinZ);
+          }
+
+          // Hide plain wooden floor table and prune it from the cel-outline pass
+          tableObj.visible = false;
+          this.meshEntries = this.meshEntries.filter((e) => e.mesh !== tableObj);
         }
         const tablePos = new THREE.Vector3(tx, ty, tz);
+
+        // Hide the old circular floor mat (mesh_286) — replaced by the kotatsu's real square floor mat
+        const oldCircularMat = roomRoot.getObjectByName('mesh_286') as THREE.Mesh | undefined;
+        if (oldCircularMat) {
+          oldCircularMat.visible = false;
+          this.meshEntries = this.meshEntries.filter((e) => e.mesh !== oldCircularMat);
+        }
+
+        // Compute exact top surface Y of the wooden floorboards (mesh_204) so the square kotatsu mat
+        // rests cleanly on top of the floor with zero clipping or Z-fighting.
+        let kotatsuFloorY = exactFloorY + 0.008;
+        const floorPlanksObj = roomRoot.getObjectByName('mesh_204') as THREE.Mesh | undefined;
+        if (floorPlanksObj?.geometry?.attributes?.position) {
+          const floorPosAttr = floorPlanksObj.geometry.attributes.position as THREE.BufferAttribute;
+          const fv = new THREE.Vector3();
+          let floorMaxY = -Infinity;
+          for (let i = 0; i < floorPosAttr.count; i++) {
+            fv.fromBufferAttribute(floorPosAttr, i).applyMatrix4(floorPlanksObj.matrixWorld);
+            if (fv.y > floorMaxY) floorMaxY = fv.y;
+          }
+          if (Number.isFinite(floorMaxY)) {
+            kotatsuFloorY = floorMaxY;
+          }
+        }
+
+        // Build Cozy Kotatsu centerpiece (real GLB kotatsu + square floor mat + ceramic teacup)
+        this.kotatsuRig = createCozyKotatsuRig({
+          scene: this.scene,
+          bounds: {
+            centerX: tx,
+            topY: ty,
+            centerZ: tz,
+            widthX: tableWidthX,
+            depthZ: tableDepthZ,
+            floorY: kotatsuFloorY,
+          },
+          maxAniso,
+          normalMatFront: this.normalMatFront,
+          normalMatDouble: this.normalMatDouble,
+          meshEntries: this.meshEntries,
+          onAssetLoaded: () => this.markSceneDirty(),
+        });
+
+        this.medicalShelfRig = createMedicalShelfRig({
+          roomRoot,
+          maxAniso,
+          normalMatFront: this.normalMatFront,
+          normalMatDouble: this.normalMatDouble,
+          meshEntries: this.meshEntries,
+          onAssetLoaded: () => this.markSceneDirty(),
+        });
+
+        this.pianoRig = createPianoRig({
+          roomRoot,
+          floorY: kotatsuFloorY - roomRoot.position.y,
+          maxAniso,
+          normalMatDouble: this.normalMatDouble,
+          meshEntries: this.meshEntries,
+          onAssetLoaded: () => this.markSceneDirty(),
+        });
+
+        this.cornerPropsRig = createCornerPropsRig({
+          roomRoot,
+          floorY: kotatsuFloorY - roomRoot.position.y,
+          maxAniso,
+          normalMatFront: this.normalMatFront,
+          normalMatDouble: this.normalMatDouble,
+          meshEntries: this.meshEntries,
+          onAssetLoaded: () => this.markSceneDirty(),
+        });
 
         // Configure camera focus targets around tabletop book (desktop baselines)
         this.defaultCamTarget.set(tx + 0.012, ty + 0.02, tz);
@@ -775,6 +939,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
           maxAniso,
           normalMatFront: this.normalMatFront,
           meshEntries: this.meshEntries,
+          isMobileViewport: () => isMobileCameraViewport(window.innerWidth, window.innerHeight),
           onZoomOpen: () => {
             this.camMode = 'bookOpen';
             this.callbacks.onSectionChange('about');
@@ -797,7 +962,14 @@ export class BedroomSceneController implements BedroomSceneHandle {
           domElement: this.renderer.domElement,
           maxAniso,
           onDismiss: () => {
+            this.markSceneDirty();
             this.callbacks.onPhoneOpenChange(false);
+          },
+          onOpenLetterPrompt: () => {
+            if (document.pointerLockElement) {
+              document.exitPointerLock();
+            }
+            this.callbacks.onOpenLetterPrompt?.();
           },
           getBaseFov: () => getBaseCameraFov(window.innerWidth, window.innerHeight),
           getViewportSize: () => ({ width: window.innerWidth, height: window.innerHeight }),
@@ -843,6 +1015,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
           isSoftwareGl: this.isSoftwareGl,
           vanityMirrorTransform: layout.vanityMirrorTransform,
         });
+
 
         // Load the Statue of Her Excellency, the Almighty Narukami Ogosho, God of Thunder (Raiden Shogun statue)
         // on the sunlit windowsill ledge near the window, facing into the bedroom
@@ -1067,7 +1240,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
         }
 
         this.markSceneDirty();
-        this.callbacks.onProgress(100, 'Opening eyes...');
+        this.callbacks.onProgress(100, 'Ready');
         window.setTimeout(() => {
           if (!this.disposed) this.callbacks.onLoaded();
         }, 280);
@@ -1168,7 +1341,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
       if (srcImg) {
         ctx.drawImage(srcImg as CanvasImageSource, 0, 0, w, h);
         const imgData = ctx.getImageData(0, 0, w, h);
-        remapContrastCurtainPixels(imgData.data);
+        remapContrastCurtainPixels(imgData.data, w, h);
         ctx.putImageData(imgData, 0, 0);
       } else {
         ctx.fillStyle = '#56527e';
@@ -1841,12 +2014,19 @@ export class BedroomSceneController implements BedroomSceneHandle {
     this.camera.quaternion.premultiply(this._qYaw).premultiply(this._qPitch);
   }
 
+  private isPhoneBlockingMonitor(): boolean {
+    return this.isPhoneContactsOpen() || (this.phoneRig?.getProgress() ?? 0) > 0.005;
+  }
+
   private syncMonitorViewportRect() {
     if (this.camMode !== 'works' && this.lastMonitorRect === null) return;
+    const baseFov = getBaseCameraFov(window.innerWidth, window.innerHeight);
+    const fovSettled = Math.abs(this.camera.fov - baseFov) < 0.08;
     const shouldShow =
       this.camMode === 'works' &&
       !this.camFly &&
-      !this.isPhoneContactsOpen() &&
+      !this.isPhoneBlockingMonitor() &&
+      fovSettled &&
       !this.isExploreMode() &&
       this.monitorOS !== null;
 
@@ -1930,6 +2110,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
   private tick = (now: number) => {
     if (this.disposed || this.isTabHidden) return;
+    const workStart = performance.now();
     const rawDt = Math.min(Math.max(0, (now - this.lastFrameTime) / 1000), 0.25);
     const dt = Math.min(rawDt, 0.1);
     this.lastFrameTime = now;
@@ -1938,7 +2119,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
     const plan = computeSceneRenderPlan({
       camMode: this.camMode,
       isCameraFlying: this.camFly !== null,
-      isPhoneActive: this.isPhoneContactsOpen() || (this.phoneRig?.getProgress() ?? 0) > 0.005,
+      isPhoneActive: this.isPhoneBlockingMonitor(),
       isExploreActive: this.isExploreMode(),
       isBookAnimating: this.bookRig?.isAnimating() ?? false,
       hasMonitorOverlayRect: this.lastMonitorRect !== null,
@@ -1949,17 +2130,36 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
     if (plan.shouldRender3D) {
       this.moteMat.uniforms.uTime.value = nowSec;
+      this.kotatsuRig?.update(nowSec);
       this.bookRig?.update(dt);
       this.updateCameraFlyAndParallax(dt, rawDt);
       speakerSpatialAudio.updateListenerFromCamera(this.camera);
+      this.phoneRig?.update(nowSec, dt);
       this.syncMonitorViewportRect();
       this.monitorOS?.update(nowSec);
-      this.phoneRig?.update(nowSec, dt);
       this.renderScene();
       this.sceneDirty = false;
     } else {
       this.monitorOS?.update(nowSec);
       this.sceneDirty = false;
+    }
+
+    const workMs = performance.now() - workStart;
+    this.perfSampleFrames += 1;
+    this.perfWorkMsAcc += workMs;
+    const sampleElapsedMs = now - this.perfLastEmitTime;
+    if (sampleElapsedMs >= 500) {
+      const fps = Math.max(0, Math.round((this.perfSampleFrames * 1000) / sampleElapsedMs));
+      const cpu = Math.min(100, Math.max(0, Math.round((this.perfWorkMsAcc / sampleElapsedMs) * 100)));
+      const frameMs = sampleElapsedMs / Math.max(1, this.perfSampleFrames);
+      this.perfLastEmitTime = now;
+      this.perfSampleFrames = 0;
+      this.perfWorkMsAcc = 0;
+      if (fps !== this.lastEmittedFps || cpu !== this.lastEmittedCpu) {
+        this.lastEmittedFps = fps;
+        this.lastEmittedCpu = cpu;
+        this.callbacks.onPerfUpdate?.({ fps, cpu, frameMs });
+      }
     }
 
     if (this.isSoftwareGl) {
@@ -1983,6 +2183,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
   // Public BedroomSceneHandle API
   focusAboutBook() {
+    if (this.isPhoneContactsOpen()) this.setPhoneContactsOpen(false);
     this.monitorOS?.clearHover();
     this.camMode = 'bookOpen';
     this.markSceneDirty();
@@ -1994,6 +2195,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
   focusWorksDesktop() {
     if (!this.monitorOS) return;
+    if (this.isPhoneContactsOpen()) this.setPhoneContactsOpen(false);
     this.bookRig?.closeFromHud();
     const worksPose = this.getAdaptedPose('works');
     const alreadyAtWorks =
@@ -2019,7 +2221,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
     const overlayOpaqueInWorks =
       this.camMode === 'works' &&
       !this.camFly &&
-      !this.isPhoneContactsOpen() &&
+      !this.isPhoneBlockingMonitor() &&
       !this.isExploreMode() &&
       this.lastMonitorRect !== null;
     if (!overlayOpaqueInWorks) {
@@ -2032,7 +2234,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
     const overlayOpaqueInWorks =
       this.camMode === 'works' &&
       !this.camFly &&
-      !this.isPhoneContactsOpen() &&
+      !this.isPhoneBlockingMonitor() &&
       !this.isExploreMode() &&
       this.lastMonitorRect !== null;
     if (!overlayOpaqueInWorks) {
@@ -2042,6 +2244,10 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
   setPhoneContactsOpen(isOpen: boolean) {
     this.phoneRig?.setOpen(isOpen);
+    if (isOpen && this.lastMonitorRect !== null) {
+      this.lastMonitorRect = null;
+      this.callbacks.onMonitorViewportChange(null);
+    }
     this.markSceneDirty();
     this.callbacks.onPhoneOpenChange(isOpen);
   }
@@ -2050,8 +2256,14 @@ export class BedroomSceneController implements BedroomSceneHandle {
     return this.phoneRig?.isOpen() ?? false;
   }
 
+  showPhoneToast(message: string) {
+    this.phoneRig?.showToast(message);
+    this.markSceneDirty();
+  }
+
   setExploreMode(enable: boolean, skipReturnFly = false) {
     if (!this.exploreCtrl) return;
+    if (this.isPhoneContactsOpen()) this.setPhoneContactsOpen(false);
     if (enable) {
       this.monitorOS?.clearHover();
       this.bookRig?.closeFromHud();
@@ -2077,7 +2289,12 @@ export class BedroomSceneController implements BedroomSceneHandle {
     return this.exploreCtrl?.isActive() ?? false;
   }
 
+  setExploreMoveInput(right: number, forward: number) {
+    this.exploreCtrl?.setVirtualMove(right, forward);
+  }
+
   resetCamera() {
+    if (this.isPhoneContactsOpen()) this.setPhoneContactsOpen(false);
     if (this.isExploreMode()) return;
     this.monitorOS?.clearHover();
     this.bookRig?.closeFromHud();
@@ -2100,8 +2317,17 @@ export class BedroomSceneController implements BedroomSceneHandle {
     this.renderer.domElement.removeEventListener('pointerdown', this.onCanvasPointerDown);
     this.renderer.domElement.removeEventListener('pointerup', this.onCanvasPointerUp);
     this.renderer.domElement.removeEventListener('pointermove', this.onCanvasPointerMove);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onWebGLContextLost);
+    this.renderer.domElement.removeEventListener(
+      'webglcontextrestored',
+      this.onWebGLContextRestored,
+    );
 
     this.bookRig?.dispose();
+    this.kotatsuRig?.dispose();
+    this.medicalShelfRig?.dispose();
+    this.pianoRig?.dispose();
+    this.cornerPropsRig?.dispose();
     this.monitorOS?.dispose();
     this.phoneRig?.dispose();
     this.exploreCtrl?.dispose();

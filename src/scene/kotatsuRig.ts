@@ -1,0 +1,490 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import type { MeshNormalEntry } from '../types/scene';
+import { linearHex } from './colorUtils';
+
+export interface KotatsuBounds {
+  centerX: number;
+  topY: number;
+  centerZ: number;
+  widthX: number;
+  depthZ: number;
+  floorY: number;
+}
+
+export interface KotatsuRigController {
+  group: THREE.Group;
+  update: (nowSec: number) => void;
+  dispose: () => void;
+}
+
+interface KotatsuRigOptions {
+  scene: THREE.Scene;
+  bounds: KotatsuBounds;
+  maxAniso: number;
+  normalMatFront: THREE.MeshNormalMaterial;
+  normalMatDouble: THREE.MeshNormalMaterial;
+  meshEntries: MeshNormalEntry[];
+  onAssetLoaded?: () => void;
+}
+
+const KOTATSU_GLB_URL = '/assets/models/kotatsu.glb';
+const TEACUP_GLB_URL = '/assets/models/teacup.glb';
+
+/**
+ * Generates a soft feathered translucent steam wisp texture for the teacup.
+ */
+function createSteamWispTexture(): THREE.CanvasTexture {
+  const w = 64;
+  const h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.clearRect(0, 0, w, h);
+  const spots: Array<[number, number, number, number]> = [
+    [32, 98, 16, 0.34],
+    [28, 76, 18, 0.5],
+    [36, 54, 17, 0.46],
+    [30, 34, 15, 0.32],
+    [34, 18, 11, 0.16],
+  ];
+  for (const [cx, cy, r, a] of spots) {
+    const rad = ctx.createRadialGradient(cx, cy, 1, cx, cy, r);
+    rad.addColorStop(0, `rgba(255, 250, 248, ${a})`);
+    rad.addColorStop(0.55, `rgba(255, 244, 242, ${a * 0.45})`);
+    rad.addColorStop(1, 'rgba(255, 244, 242, 0)');
+    ctx.fillStyle = rad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+interface SteamWispItem {
+  mesh: THREE.Mesh;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  phase: number;
+  speed: number;
+  rotY: number;
+}
+
+/**
+ * Remaps the square kotatsu floor mat (Alfombra) to match the exact pastel periwinkle-lavender
+ * palette & crisp border stripe of the original circular floor mat (mat_75).
+ */
+function buildSquareMat75Texture(
+  srcTex: THREE.Texture | null,
+  maxAniso: number,
+): THREE.CanvasTexture {
+  const srcImg = srcTex?.image as
+    | (HTMLImageElement | HTMLCanvasElement | ImageBitmap)
+    | undefined;
+  const w = srcImg && 'width' in srcImg && srcImg.width > 0 ? srcImg.width : 512;
+  const h = srcImg && 'height' in srcImg && srcImg.height > 0 ? srcImg.height : 512;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  if (srcImg && 'width' in srcImg && srcImg.width > 0) {
+    ctx.drawImage(srcImg as CanvasImageSource, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+
+    // Remap Alfombra's woven luminance range (147..174) directly onto mat_75's
+    // pastel periwinkle-lavender curve centered at #c5c8de (197, 200, 222)
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      const t = Math.max(0, Math.min(1, (lum - 144) / 34));
+      d[i] = Math.round(186 + t * 22);
+      d[i + 1] = Math.round(189 + t * 22);
+      d[i + 2] = Math.round(215 + t * 15);
+    }
+    ctx.putImageData(imgData, 0, 0);
+  } else {
+    ctx.fillStyle = '#c5c8de';
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // Subtle crisp white-lavender border stripe matching the original mat_75 ring accent
+  const inset = Math.round(Math.min(w, h) * 0.042);
+  const strokeW = Math.max(4, Math.round(Math.min(w, h) * 0.016));
+  ctx.strokeStyle = 'rgba(246, 247, 255, 0.88)';
+  ctx.lineWidth = strokeW;
+  ctx.strokeRect(inset, inset, w - inset * 2, h - inset * 2);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = srcTex ? srcTex.wrapS : THREE.ClampToEdgeWrapping;
+  tex.wrapT = srcTex ? srcTex.wrapT : THREE.ClampToEdgeWrapping;
+  tex.flipY = srcTex ? srcTex.flipY : false;
+  tex.anisotropy = Math.min(maxAniso, 8);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Loads free CC-Attribution 3D assets for the Cozy Kotatsu Table Centerpiece:
+ * - /assets/models/kotatsu.glb (Kotatsu by Arya, CC Attribution) — real cloth-simulated blanket,
+ *   wooden tabletop, and fitted square floor mat (Alfombra) with zero blanket-to-mat clipping
+ * - /assets/models/teacup.glb (Japanese Tea Cup by Melina.Thadea, CC Attribution) — ceramic yunomi teacup
+ * - Animated rising steam wisps floating above the teacup
+ */
+export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigController {
+  const { scene, bounds, maxAniso, normalMatFront, normalMatDouble, meshEntries, onAssetLoaded } =
+    opts;
+  const { centerX, topY, centerZ, widthX, depthZ, floorY } = bounds;
+
+  const group = new THREE.Group();
+  group.name = 'CozyKotatsuGroup';
+  group.position.set(centerX, floorY, centerZ);
+  scene.add(group);
+
+  let disposed = false;
+  const disposables: Array<{ dispose: () => void }> = [];
+  const addedEntries: MeshNormalEntry[] = [];
+
+  const registerSolidMesh = (mesh: THREE.Mesh, doubleSided = false) => {
+    const isArr = Array.isArray(mesh.material);
+    const litMats = isArr ? (mesh.material as THREE.Material[]) : [mesh.material as THREE.Material];
+    const normalMat = doubleSided ? normalMatDouble : normalMatFront;
+    const normalMats = litMats.map(() => normalMat);
+    const entry: MeshNormalEntry = { mesh, isArray: isArr, litMats, normalMats };
+    meshEntries.push(entry);
+    addedEntries.push(entry);
+  };
+
+  const tableHeight = Math.max(0.28, topY - floorY);
+  // Keep authentic square kotatsu proportions (0.60m × 0.60m tabletop) with its fitted square floor mat (~1.32m × 1.32m)
+  const sideSize = Math.max(0.56, Math.min(0.60, Math.min(widthX || 0.6, depthZ || 0.6)));
+  const topW = sideSize;
+  const topD = sideSize;
+  const halfW = topW * 0.5;
+  const halfD = topD * 0.5;
+
+  const loader = new GLTFLoader();
+
+  // 1. Load real cloth-simulated Japanese Kotatsu + fitted square floor mat GLB asset
+  loader.load(
+    KOTATSU_GLB_URL,
+    (gltf) => {
+      if (disposed) return;
+      const root = gltf.scene;
+      root.name = 'kotatsu_glb_root';
+
+      // Keep the kotatsu's fitted square floor mat (Alfombra) visible and hide only the tabletop placemats
+      // (Esterilla / Bordes) so the About sketchbook and teacup rest cleanly on the wood top.
+      const hiddenKeywords = ['esterilla', 'bordes'];
+      const found: {
+        tabla: THREE.Mesh | null;
+        manto: THREE.Mesh | null;
+        alfombra: THREE.Mesh | null;
+      } = {
+        tabla: null,
+        manto: null,
+        alfombra: null,
+      };
+
+      root.traverse((obj) => {
+        const lower = obj.name.toLowerCase();
+        const m = obj as THREE.Mesh;
+        if (hiddenKeywords.some((k) => lower.includes(k))) {
+          obj.visible = false;
+          if (m.isMesh) {
+            m.geometry?.dispose();
+            const hMats = Array.isArray(m.material) ? m.material : [m.material];
+            hMats.forEach((hm) => {
+              const sm = hm as THREE.MeshStandardMaterial;
+              sm.map?.dispose();
+              sm.normalMap?.dispose();
+              sm.roughnessMap?.dispose();
+              sm.metalnessMap?.dispose();
+              sm.aoMap?.dispose();
+              sm.emissiveMap?.dispose();
+              hm?.dispose();
+            });
+          }
+          return;
+        }
+        if (!m.isMesh) return;
+
+        if (lower.includes('tabla')) found.tabla = m;
+        if (lower.includes('manto')) found.manto = m;
+        if (lower.includes('alfombra')) found.alfombra = m;
+
+        // Convert PBR material cleanly to bedroom's anime MeshLambertMaterial while keeping real textures
+        const srcMats = Array.isArray(m.material) ? m.material : [m.material];
+        const nextMats = srcMats.map((raw) => {
+          const std = raw as THREE.MeshStandardMaterial;
+          std.normalMap?.dispose();
+          std.roughnessMap?.dispose();
+          std.metalnessMap?.dispose();
+          std.aoMap?.dispose();
+          std.emissiveMap?.dispose();
+          const srcMap = std.map ?? null;
+          let finalMap: THREE.Texture | null = srcMap;
+
+          if (lower.includes('alfombra')) {
+            finalMap = buildSquareMat75Texture(srcMap, maxAniso);
+            if (srcMap) srcMap.dispose();
+            disposables.push(finalMap);
+          } else if (finalMap) {
+            finalMap.colorSpace = THREE.SRGBColorSpace;
+            finalMap.anisotropy = Math.min(maxAniso, 8);
+            disposables.push(finalMap);
+          }
+
+          // Match old circular mat_75 pastel periwinkle-lavender on Alfombra, and soften cloth/wood tints
+          let tint = 0xffffff;
+          let emissive = 0x000000;
+          let emissiveIntensity = 0;
+          if (lower.includes('manto')) {
+            tint = 0xe8c4da;
+            emissive = 0x4b243f;
+            emissiveIntensity = 0.22;
+          } else if (lower.includes('tabla') || lower.includes('mesa')) {
+            tint = 0xffeedf;
+            emissive = 0x523528;
+            emissiveIntensity = 0.28;
+          }
+
+          const lambert = new THREE.MeshLambertMaterial({
+            map: finalMap,
+            color: linearHex(tint),
+            emissive: linearHex(emissive),
+            emissiveIntensity,
+            side: lower.includes('manto') ? THREE.DoubleSide : THREE.FrontSide,
+          });
+          raw.dispose();
+          disposables.push(lambert);
+          return lambert;
+        });
+
+        m.material = Array.isArray(m.material) ? nextMats : nextMats[0];
+        m.castShadow = !lower.includes('alfombra');
+        m.receiveShadow = true;
+        disposables.push(m.geometry);
+      });
+
+      if (found.alfombra) {
+        // Enlarge square floor mat (~1.67m × 1.66m, larger than the old 1.50m circular mat)
+        // in horizontal X/Z (local X/Y due to FBX -90deg X parent) while keeping thickness 1.0x
+        found.alfombra.scale.set(1.26, 1.26, 1.0);
+      }
+
+      root.updateMatrixWorld(true);
+
+      // Compute exact world-space bounding boxes of Tabla (wood top), Manto (blanket), and Alfombra (square floor mat)
+      const tablaBox = new THREE.Box3();
+      const mantoBox = new THREE.Box3();
+      const alfombraBox = new THREE.Box3();
+      if (found.tabla) {
+        tablaBox.setFromObject(found.tabla);
+      } else {
+        tablaBox.setFromObject(root);
+      }
+      if (found.manto) {
+        mantoBox.setFromObject(found.manto);
+      } else {
+        mantoBox.copy(tablaBox);
+      }
+      if (found.alfombra) {
+        alfombraBox.setFromObject(found.alfombra);
+      } else {
+        alfombraBox.copy(mantoBox);
+      }
+
+      const tablaSize = new THREE.Vector3();
+      const tablaCenter = new THREE.Vector3();
+      tablaBox.getSize(tablaSize);
+      tablaBox.getCenter(tablaCenter);
+
+      const rawTopY = tablaBox.max.y;
+      const rawBottomY = Math.min(alfombraBox.min.y, mantoBox.min.y, tablaBox.min.y);
+      const rawH = Math.max(0.001, rawTopY - rawBottomY);
+      const rawW = Math.max(0.001, tablaSize.x);
+      const rawD = Math.max(0.001, tablaSize.z);
+
+      // Seat the square floor mat cleanly (+2mm) atop the wooden floorboards while Tabla top stays FLUSH at tableHeight
+      const floorLift = 0.002;
+      const sx = topW / rawW;
+      const sz = topD / rawD;
+      const sy = (tableHeight - floorLift) / rawH;
+
+      root.scale.set(sx, sy, sz);
+      root.position.set(
+        -tablaCenter.x * sx,
+        tableHeight - rawTopY * sy,
+        -tablaCenter.z * sz,
+      );
+
+      group.add(root);
+      root.updateMatrixWorld(true);
+
+      root.traverse((obj) => {
+        obj.matrixAutoUpdate = false;
+        const m = obj as THREE.Mesh;
+        if (m.isMesh && m.visible) {
+          const isBlanket = m.name.toLowerCase().includes('manto');
+          registerSolidMesh(m, isBlanket);
+        }
+      });
+
+      onAssetLoaded?.();
+    },
+    undefined,
+    (err) => {
+      console.error('Failed to load kotatsu.glb:', err);
+    },
+  );
+
+  // Subtle warm under-kotatsu cozy heater glow
+  const heaterGlow = new THREE.PointLight(linearHex(0xffc996), 0.14 * Math.PI, 0.9, 1.4);
+  heaterGlow.position.set(0, 0.12, 0);
+  group.add(heaterGlow);
+
+  // 2. Load real Japanese ceramic Teacup GLB asset at front-right corner (clear of open book)
+  const cupX = Math.min(halfW - 0.072, Math.max(0.19, halfW * 0.7));
+  const cupZ = Math.min(halfD - 0.072, Math.max(0.135, halfD * 0.48));
+  const cupHeightTarget = 0.068;
+
+  const cupAnchor = new THREE.Group();
+  cupAnchor.name = 'kotatsu_teacup_anchor';
+  cupAnchor.position.set(cupX, tableHeight, cupZ);
+  group.add(cupAnchor);
+
+  loader.load(
+    TEACUP_GLB_URL,
+    (gltf) => {
+      if (disposed) return;
+      const cupRoot = gltf.scene;
+      cupRoot.name = 'kotatsu_teacup_glb';
+
+      cupRoot.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (!m.isMesh) return;
+        const srcMats = Array.isArray(m.material) ? m.material : [m.material];
+        const nextMats = srcMats.map((raw) => {
+          const std = raw as THREE.MeshStandardMaterial;
+          const map = std.map ?? null;
+          if (map) {
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.anisotropy = Math.min(maxAniso, 4);
+            disposables.push(map);
+          }
+          const lambert = new THREE.MeshLambertMaterial({
+            map,
+            color: linearHex(0xffffff),
+            side: THREE.DoubleSide,
+          });
+          raw.dispose();
+          disposables.push(lambert);
+          return lambert;
+        });
+        m.material = Array.isArray(m.material) ? nextMats : nextMats[0];
+        m.castShadow = true;
+        m.receiveShadow = true;
+        disposables.push(m.geometry);
+      });
+
+      cupRoot.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(cupRoot);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+
+      const scale = cupHeightTarget / Math.max(0.001, size.y);
+      cupRoot.scale.setScalar(scale);
+      cupRoot.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+      cupAnchor.add(cupRoot);
+      cupRoot.updateMatrixWorld(true);
+
+      cupRoot.traverse((obj) => {
+        obj.matrixAutoUpdate = false;
+        const m = obj as THREE.Mesh;
+        if (m.isMesh && m.visible) {
+          registerSolidMesh(m, true);
+        }
+      });
+
+      onAssetLoaded?.();
+    },
+    undefined,
+    (err) => {
+      console.error('Failed to load teacup.glb:', err);
+    },
+  );
+
+  // Animated translucent rising steam wisps floating gently above the teacup
+  const steamTex = createSteamWispTexture();
+  const steamGeo = new THREE.PlaneGeometry(0.036, 0.072);
+  const steamWisps: SteamWispItem[] = [];
+  for (let i = 0; i < 3; i++) {
+    const sMat = new THREE.MeshBasicMaterial({
+      map: steamTex,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const sMesh = new THREE.Mesh(steamGeo, sMat);
+    const angle = (i / 3) * Math.PI * 2;
+    const baseX = Math.cos(angle) * 0.007;
+    const baseZ = Math.sin(angle) * 0.007;
+    const baseY = cupHeightTarget + 0.028;
+    sMesh.position.set(baseX, baseY, baseZ);
+    sMesh.rotation.y = i * 1.05;
+    cupAnchor.add(sMesh);
+    steamWisps.push({
+      mesh: sMesh,
+      baseX,
+      baseY,
+      baseZ,
+      phase: i * 0.333,
+      speed: 0.26 + i * 0.03,
+      rotY: i * 1.05,
+    });
+    disposables.push(sMat);
+  }
+  disposables.push(steamTex, steamGeo);
+
+  return {
+    group,
+    update(nowSec: number) {
+      for (let i = 0; i < steamWisps.length; i++) {
+        const wisp = steamWisps[i];
+        const cycle = (nowSec * wisp.speed + wisp.phase) % 1.0;
+        const fade = Math.sin(cycle * Math.PI);
+        wisp.mesh.position.y = wisp.baseY + cycle * 0.068;
+        wisp.mesh.position.x = wisp.baseX + Math.sin(nowSec * 1.45 + wisp.phase * 6.28) * 0.007;
+        wisp.mesh.position.z = wisp.baseZ + Math.cos(nowSec * 1.15 + wisp.phase * 6.28) * 0.005;
+        wisp.mesh.rotation.y = wisp.rotY + Math.sin(nowSec * 0.6 + i) * 0.25;
+        const sc = 0.72 + cycle * 0.62;
+        wisp.mesh.scale.set(sc, 0.85 + cycle * 0.35, 1);
+        const mat = wisp.mesh.material as THREE.MeshBasicMaterial;
+        mat.opacity = fade * 0.44;
+      }
+    },
+    dispose() {
+      disposed = true;
+      for (let i = 0; i < addedEntries.length; i++) {
+        const idx = meshEntries.indexOf(addedEntries[i]);
+        if (idx >= 0) meshEntries.splice(idx, 1);
+      }
+      scene.remove(group);
+      for (let i = 0; i < disposables.length; i++) {
+        disposables[i].dispose();
+      }
+    },
+  };
+}

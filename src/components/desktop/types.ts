@@ -93,3 +93,7 @@ export const DESKTOP_APPS: DesktopAppMeta[] = [
     iconSrc: '/assets/app-icons/tsukiai.jpg',
   },
 ];
+
+export function isLandscapeGameApp(appId: DesktopAppId | null): boolean {
+  return appId === 'chemquest' || appId === 'typeduel';
+}

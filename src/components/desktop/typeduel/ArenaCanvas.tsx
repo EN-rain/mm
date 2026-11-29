@@ -88,7 +88,7 @@ function loadCachedImage(src: string): HTMLImageElement {
 }
 
 export function preloadTypeDuelAssets() {
-  loadCachedImage('/assets/typeduel/colosseum-bg.png');
+  loadCachedImage('/assets/typeduel/colosseum-bg.webp');
   (Object.keys(ANIM_SHEETS) as AnimName[]).forEach((name) => {
     loadCachedImage(ANIM_SHEETS[name].src);
   });
@@ -214,7 +214,7 @@ export function ArenaCanvas({
 
   useEffect(() => {
     preloadTypeDuelAssets();
-    const bgImg = loadCachedImage('/assets/typeduel/colosseum-bg.png');
+    const bgImg = loadCachedImage('/assets/typeduel/colosseum-bg.webp');
     let rafId = 0;
     let lastTime = performance.now();
 

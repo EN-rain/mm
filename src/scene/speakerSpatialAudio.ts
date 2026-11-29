@@ -2,19 +2,27 @@ import * as THREE from 'three';
 
 /**
  * Spatial 3D Speaker Audio Engine
- * Routes all desktop application audio (ChemQuest, TypeDuel, UI SFX) through a Web Audio API
- * 3D PannerNode + speaker cabinet EQ filter positioned at the compact desktop speaker on the computer desk
- * (-1.36, 0.74, -2.08), while continuously syncing the Web Audio AudioListener with the live 3D camera.
+ * Routes desktop application audio (ChemQuest, TypeDuel) AND the bedroom lo-fi music stream
+ * through Web Audio API HRTF 3D PannerNodes + speaker cabinet EQ positioned at the compact
+ * desktop speaker on the computer desk (-1.36, 0.74, -2.08), continuously syncing the Web Audio
+ * AudioListener with the live 3D camera.
  */
 class SpeakerSpatialAudioEngine {
   private ctx: AudioContext | null = null;
   private speakerPanner: PannerNode | null = null;
   private cabinetHighpass: BiquadFilterNode | null = null;
+  private bgmPanner: PannerNode | null = null;
+  private bgmHighpass: BiquadFilterNode | null = null;
+  private bgmGain: GainNode | null = null;
+  private masterGain: GainNode | null = null;
+  private muted = false;
+  private pendingMusicGain = 0;
   private bufferCache = new Map<string, Promise<AudioBuffer | null>>();
+  private attachedMedia = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>();
 
   // Exact 3D position of the compact desktop speaker cone on the computer desk (mesh_221)
   private speakerPos = new THREE.Vector3(-1.36, 0.74, -2.08);
-  // Speaker is rotated rotY = 0.28 facing +Z/+X toward the desk chair
+  // Speaker is rotated rotY = 0.28 facing +Z/+X toward the desk chair & room interior
   private speakerDir = new THREE.Vector3(Math.sin(0.28), 0.05, Math.cos(0.28)).normalize();
 
   private _camPos = new THREE.Vector3();
@@ -35,7 +43,12 @@ class SpeakerSpatialAudioEngine {
       const ctx = new AudioCtx();
       this.ctx = ctx;
 
-      // 1. Small desktop speaker acoustic cabinet EQ (rolls off deep sub-bass < 135Hz, adds 2.4kHz cone presence)
+      const master = ctx.createGain();
+      master.gain.value = this.muted ? 0.0 : 1.0;
+      master.connect(ctx.destination);
+      this.masterGain = master;
+
+      // 1. Desktop app SFX chain (tight near-field cabinet EQ + HRTF panner)
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
       hp.frequency.value = 135;
@@ -48,7 +61,6 @@ class SpeakerSpatialAudioEngine {
       presence.Q.value = 1.2;
       presence.gain.value = 2.8;
 
-      // 2. 3D HRTF Spatial PannerNode anchored at the desktop speaker
       const panner = ctx.createPanner();
       panner.panningModel = 'HRTF';
       panner.distanceModel = 'inverse';
@@ -58,17 +70,47 @@ class SpeakerSpatialAudioEngine {
       panner.coneInnerAngle = 110;
       panner.coneOuterAngle = 250;
       panner.coneOuterGain = 0.38;
-
       this.applySpeakerNodePosition(ctx.currentTime, panner);
       this.speakerPanner = panner;
-
-      const master = ctx.createGain();
-      master.gain.value = 1.0;
 
       hp.connect(presence);
       presence.connect(panner);
       panner.connect(master);
-      master.connect(ctx.destination);
+
+      // 2. Spatial 3D Speaker Music chain (warmer cabinet EQ + room-tuned HRTF panner)
+      // Keeps unmistakable 3D stereo panning & distance rolloff while remaining cozy from overview
+      const bgmHp = ctx.createBiquadFilter();
+      bgmHp.type = 'highpass';
+      bgmHp.frequency.value = 78;
+      bgmHp.Q.value = 0.72;
+      this.bgmHighpass = bgmHp;
+
+      const bgmPresence = ctx.createBiquadFilter();
+      bgmPresence.type = 'peaking';
+      bgmPresence.frequency.value = 2150;
+      bgmPresence.Q.value = 0.95;
+      bgmPresence.gain.value = 1.8;
+
+      const bgmPanner = ctx.createPanner();
+      bgmPanner.panningModel = 'HRTF';
+      bgmPanner.distanceModel = 'inverse';
+      bgmPanner.refDistance = 1.15;
+      bgmPanner.maxDistance = 11.5;
+      bgmPanner.rolloffFactor = 1.15;
+      bgmPanner.coneInnerAngle = 125;
+      bgmPanner.coneOuterAngle = 260;
+      bgmPanner.coneOuterGain = 0.48;
+      this.applySpeakerNodePosition(ctx.currentTime, bgmPanner);
+      this.bgmPanner = bgmPanner;
+
+      const bgmGain = ctx.createGain();
+      bgmGain.gain.value = this.pendingMusicGain;
+      this.bgmGain = bgmGain;
+
+      bgmHp.connect(bgmPresence);
+      bgmPresence.connect(bgmPanner);
+      bgmPanner.connect(bgmGain);
+      bgmGain.connect(master);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -97,8 +139,47 @@ class SpeakerSpatialAudioEngine {
   setSpeakerWorldPosition(worldPos: THREE.Vector3, rotY = 0.28) {
     this.speakerPos.copy(worldPos);
     this.speakerDir.set(Math.sin(rotY), 0.05, Math.cos(rotY)).normalize();
-    if (this.ctx && this.speakerPanner) {
-      this.applySpeakerNodePosition(this.ctx.currentTime, this.speakerPanner);
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      if (this.speakerPanner) this.applySpeakerNodePosition(now, this.speakerPanner);
+      if (this.bgmPanner) this.applySpeakerNodePosition(now, this.bgmPanner);
+    }
+  }
+
+  /**
+   * Routes an HTMLAudioElement through the 3D spatial desktop speaker HRTF panner.
+   */
+  connectMusicElement(audio: HTMLAudioElement): boolean {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.bgmHighpass) return false;
+    if (this.attachedMedia.has(audio)) return true;
+
+    try {
+      const source = ctx.createMediaElementSource(audio);
+      source.connect(this.bgmHighpass);
+      this.attachedMedia.set(audio, source);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Smoothly adjusts the spatial speaker music output gain (0..1.5).
+   */
+  setMusicGain(targetGain: number, timeConstantSec = 0.14) {
+    const clamped = Math.max(0, Math.min(1.5, targetGain));
+    this.pendingMusicGain = clamped;
+    if (this.ctx && this.bgmGain) {
+      const now = this.ctx.currentTime;
+      this.bgmGain.gain.cancelScheduledValues(now);
+      this.bgmGain.gain.setTargetAtTime(clamped, now, Math.max(0.015, timeConstantSec));
+    }
+  }
+
+  resumeContext() {
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
     }
   }
 
@@ -171,10 +252,24 @@ class SpeakerSpatialAudioEngine {
     return promise;
   }
 
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  setMuted(muted: boolean) {
+    this.muted = muted;
+    if (this.ctx && this.masterGain) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(muted ? 0.0 : 1.0, now, 0.025);
+    }
+  }
+
   /**
    * Plays an audio clip emitted spatially from the 3D desktop speaker on the computer desk.
    */
   playFromSpeaker(url: string, volume = 0.6) {
+    if (this.muted) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.cabinetHighpass) return;
 

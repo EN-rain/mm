@@ -9,6 +9,7 @@ export interface ExploreController {
     skipReturnFly: boolean,
     onExitSyncCamera: (pos: THREE.Vector3, target: THREE.Vector3, skipReturnFly: boolean) => void,
   ) => void;
+  setVirtualMove: (right: number, forward: number) => void;
   update: (dt: number) => void;
   onBeforeMirrorRender: () => void;
   onAfterMirrorRender: () => void;
@@ -167,8 +168,11 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
   const BODY_BACK_OFFSET = 0.115;
   let exploreActive = false;
   let exploreDragging = false;
+  let exploreDragPointerId: number | null = null;
   let exploreLastX = 0;
   let exploreLastY = 0;
+  let virtualMoveRight = 0;
+  let virtualMoveFwd = 0;
   let pointerLockAt = 0;
   const explorePos = new THREE.Vector3(
     bedroomCenterX + spawnX,
@@ -1336,11 +1340,16 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
   }
 
   const bodyLoader = new GLTFLoader();
-  bodyLoader.load(
-    '/assets/raiden_shogun_smol.glb',
-    (bgltf) => {
-      if (disposed) return;
-      const bRoot = bgltf.scene;
+  let avatarLoadStarted = false;
+
+  function ensureAvatarLoaded() {
+    if (avatarLoadStarted || disposed) return;
+    avatarLoadStarted = true;
+    bodyLoader.load(
+      '/assets/raiden_shogun_smol.glb',
+      (bgltf) => {
+        if (disposed) return;
+        const bRoot = bgltf.scene;
 
       // VRM 0.0 faces -Z; rotate Y by PI so she faces +Z in mitaBodyGroup space.
       // Keep adorable Smol proportions (~1.36m tall) and ground shoe soles (minY = 0.027) flush to floor.
@@ -1499,16 +1508,18 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         if (obj.parent) obj.parent.add(sOutline);
       });
 
-      // Initialize head look rig in character-local space before attaching to mitaBodyGroup
-      initHeadAndSkirtRigs(bRoot);
-      mitaRoot = bRoot;
-      mitaBodyGroup.add(bRoot);
-    },
-    undefined,
-    (err) => {
-      console.error('Raiden Shogun Smol VRM load error:', err);
-    },
-  );
+        // Initialize head look rig in character-local space before attaching to mitaBodyGroup
+        initHeadAndSkirtRigs(bRoot);
+        mitaRoot = bRoot;
+        mitaBodyGroup.add(bRoot);
+      },
+      undefined,
+      (err) => {
+        avatarLoadStarted = false;
+        console.error('Raiden Shogun Smol VRM load error:', err);
+      },
+    );
+  }
 
   function switchMitaAnim(nextKey: MitaAnimKey, fadeSec?: number) {
     if (!mitaMixer || nextKey === mitaCurAnim) return;
@@ -1550,15 +1561,19 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
   }
 
   function onCanvasPointerDown(e: PointerEvent) {
-    if (!exploreActive || e.button !== 0) return;
+    if (!exploreActive || e.button !== 0 || getPhoneProgress() > 0.05) return;
+    if (exploreDragging && exploreDragPointerId !== null && exploreDragPointerId !== e.pointerId) {
+      return;
+    }
     exploreDragging = true;
+    exploreDragPointerId = e.pointerId;
     exploreLastX = e.clientX;
     exploreLastY = e.clientY;
     domElement.style.cursor = 'grabbing';
   }
 
   function onCanvasDblClick() {
-    if (!exploreActive) return;
+    if (!exploreActive || getPhoneProgress() > 0.05) return;
     if (document.pointerLockElement !== domElement && domElement.requestPointerLock) {
       try {
         domElement.requestPointerLock();
@@ -1570,6 +1585,11 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
 
   function onWindowPointerMove(e: PointerEvent) {
     if (!exploreActive) return;
+    if (getPhoneProgress() > 0.05) {
+      exploreDragging = false;
+      exploreDragPointerId = null;
+      return;
+    }
     if (document.pointerLockElement === domElement) {
       if (performance.now() - pointerLockAt < 140) return;
       const mx = e.movementX || 0;
@@ -1577,7 +1597,10 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
       if (Math.abs(mx) > 90 || Math.abs(my) > 90) return;
       exploreTargetYaw -= mx * 0.0022;
       exploreTargetPitch = Math.max(-1.25, Math.min(1.25, exploreTargetPitch - my * 0.002));
-    } else if (exploreDragging) {
+    } else if (
+      exploreDragging &&
+      (exploreDragPointerId === null || e.pointerId === exploreDragPointerId)
+    ) {
       const dx = e.clientX - exploreLastX;
       const dy = e.clientY - exploreLastY;
       exploreLastX = e.clientX;
@@ -1588,9 +1611,11 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     }
   }
 
-  function onWindowPointerUp() {
+  function onWindowPointerUp(e: PointerEvent) {
     if (!exploreActive) return;
+    if (exploreDragPointerId !== null && e.pointerId !== exploreDragPointerId) return;
     exploreDragging = false;
+    exploreDragPointerId = null;
     domElement.style.cursor = 'grab';
   }
 
@@ -1602,16 +1627,22 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
   domElement.addEventListener('dblclick', onCanvasDblClick);
   window.addEventListener('pointermove', onWindowPointerMove);
   window.addEventListener('pointerup', onWindowPointerUp);
+  window.addEventListener('pointercancel', onWindowPointerUp);
 
   return {
     isActive() {
       return exploreActive;
+    },
+    setVirtualMove(right: number, forward: number) {
+      virtualMoveRight = Math.max(-1, Math.min(1, Number.isFinite(right) ? right : 0));
+      virtualMoveFwd = Math.max(-1, Math.min(1, Number.isFinite(forward) ? forward : 0));
     },
     setActive(enable, skipReturnFly, onExitSyncCamera) {
       const next = !!enable;
       if (next === exploreActive) return;
       exploreActive = next;
       if (exploreActive) {
+        ensureAvatarLoaded();
         const curPos = camera.position.clone();
         const curEuler = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ');
         const startYaw = curEuler.y;
@@ -1633,6 +1664,9 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         walkBobAmp = 0.0;
         mitaDiagYawOff = 0.0;
         exploreDragging = false;
+        exploreDragPointerId = null;
+        virtualMoveRight = 0;
+        virtualMoveFwd = 0;
 
         exploreEnterFly = {
           fromPos: curPos,
@@ -1651,6 +1685,9 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
           exploreKeys[k] = false;
         });
         exploreDragging = false;
+        exploreDragPointerId = null;
+        virtualMoveRight = 0;
+        virtualMoveFwd = 0;
         if (document.pointerLockElement === domElement && document.exitPointerLock) {
           try {
             document.exitPointerLock();
@@ -1717,22 +1754,23 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
       const instYawVel = (exploreYaw - prevExploreYaw) / Math.max(step, 0.001);
       smoothYawVel += (instYawVel - smoothYawVel) * (1.0 - Math.exp(-step * 10.0));
 
-      let fwdIn = 0;
-      let rightIn = 0;
+      let fwdIn = virtualMoveFwd;
+      let rightIn = virtualMoveRight;
       if (exploreKeys['KeyW'] || exploreKeys['ArrowUp']) fwdIn += 1;
       if (exploreKeys['KeyS'] || exploreKeys['ArrowDown']) fwdIn -= 1;
       if (exploreKeys['KeyD'] || exploreKeys['ArrowRight']) rightIn += 1;
       if (exploreKeys['KeyA'] || exploreKeys['ArrowLeft']) rightIn -= 1;
 
-      const moving = fwdIn !== 0 || rightIn !== 0;
+      const rawLen = Math.hypot(fwdIn, rightIn);
+      const moving = rawLen > 0.05;
       const sprinting = !!(exploreKeys['ShiftLeft'] || exploreKeys['ShiftRight']);
       let normFwd = 0;
       let normRight = 0;
       if (moving) {
-        const len = Math.hypot(fwdIn, rightIn);
-        normFwd = fwdIn / len;
-        normRight = rightIn / len;
-        const speed = sprinting ? 2.0 : 1.25;
+        const analogScale = Math.min(1.0, rawLen);
+        normFwd = fwdIn / rawLen;
+        normRight = rightIn / rawLen;
+        const speed = (sprinting ? 2.0 : 1.25) * analogScale;
         const sinY = Math.sin(exploreYaw);
         const cosY = Math.cos(exploreYaw);
         const dx = (-sinY * normFwd + cosY * normRight) * speed * step;
@@ -1745,9 +1783,9 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         );
         explorePos.x = resolved.x;
         explorePos.z = resolved.z;
-        walkBobPhase += step * (sprinting ? 11.2 : 8.2);
+        walkBobPhase += step * (sprinting ? 11.2 : 8.2) * (0.45 + 0.55 * analogScale);
       }
-      const targetBob = moving ? 1.0 : 0.0;
+      const targetBob = moving ? Math.min(1.0, rawLen) : 0.0;
       walkBobAmp += (targetBob - walkBobAmp) * (1.0 - Math.exp(-step * 9.0));
 
       const bobY = Math.sin(walkBobPhase) * 0.015 * walkBobAmp;
@@ -1938,6 +1976,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
       domElement.removeEventListener('dblclick', onCanvasDblClick);
       window.removeEventListener('pointermove', onWindowPointerMove);
       window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerUp);
       phoneBodyGeo.dispose();
       phoneBodyMat.dispose();
       phoneOutlineGeo.dispose();

@@ -33,8 +33,8 @@ test('all desktop apps have complete cloned-repository home metadata and GitHub 
       assert.equal(info.hasDemo, false);
       assert.equal(info.ctaLabel, 'View on GitHub');
     } else if (app.id === 'tsukiai') {
-      assert.equal(info.hasDemo, true);
-      assert.equal(info.ctaLabel, 'Chat with Tsuki');
+      assert.equal(info.hasDemo, false);
+      assert.equal(info.ctaLabel, 'View on GitHub');
     } else {
       assert.equal(info.hasDemo, true);
       assert.equal(info.ctaLabel, 'Demo');

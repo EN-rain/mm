@@ -31,6 +31,7 @@ let sofaLut: RgbCurveLut | null = null;
 let deskMatLut: RgbCurveLut | null = null;
 let bedMatLut: RgbCurveLut | null = null;
 let curtainLut: RgbCurveLut | null = null;
+let curtainSteelLut: RgbCurveLut | null = null;
 
 function getSofaLut(): RgbCurveLut {
   if (!sofaLut) sofaLut = buildRgbCurveLut(0.82, 206, 46, 210, 43, 228, 27);
@@ -50,6 +51,11 @@ function getBedMatLut(): RgbCurveLut {
 function getCurtainLut(): RgbCurveLut {
   if (!curtainLut) curtainLut = buildRgbCurveLut(0.88, 58, 76, 54, 74, 92, 98);
   return curtainLut;
+}
+
+function getCurtainSteelLut(): RgbCurveLut {
+  if (!curtainSteelLut) curtainSteelLut = buildRgbCurveLut(1.22, 26, 214, 28, 218, 32, 222);
+  return curtainSteelLut;
 }
 
 export function getPinkObjectNaturalMul(mName: string): [number, number, number] {
@@ -177,16 +183,43 @@ export function remapPinkObjectPixels(
   }
 }
 
-export function remapContrastCurtainPixels(d: Uint8ClampedArray): void {
-  const lut = getCurtainLut();
+export function remapContrastCurtainPixels(
+  d: Uint8ClampedArray,
+  w?: number,
+  h?: number,
+): void {
+  const clothLut = getCurtainLut();
   const scale = LUT_STEPS / 255;
+
+  // In mat_70's texture atlas, u in [0, 0.327) holds the steel curtain pipe,
+  // wall brackets, rings, and hooks; u in [0.327, 1.0] holds the curtain fabric.
+  if (w && h && w > 0 && h > 0) {
+    const steelLut = getCurtainSteelLut();
+    const hardwareXMax = Math.floor(0.327 * w);
+    for (let py = 0; py < h; py++) {
+      const rowOff = py * w * 4;
+      for (let px = 0; px < w; px++) {
+        const idx = rowOff + px * 4;
+        const lum255 = 0.299 * d[idx] + 0.587 * d[idx + 1] + 0.114 * d[idx + 2];
+        let li = (lum255 * scale + 0.5) | 0;
+        if (li < 0) li = 0;
+        else if (li > LUT_STEPS) li = LUT_STEPS;
+        const lut = px < hardwareXMax ? steelLut : clothLut;
+        d[idx] = lut.r[li];
+        d[idx + 1] = lut.g[li];
+        d[idx + 2] = lut.b[li];
+      }
+    }
+    return;
+  }
+
   for (let i = 0; i < d.length; i += 4) {
     const lum255 = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
     let li = (lum255 * scale + 0.5) | 0;
     if (li < 0) li = 0;
     else if (li > LUT_STEPS) li = LUT_STEPS;
-    d[i] = lut.r[li];
-    d[i + 1] = lut.g[li];
-    d[i + 2] = lut.b[li];
+    d[i] = clothLut.r[li];
+    d[i + 1] = clothLut.g[li];
+    d[i + 2] = clothLut.b[li];
   }
 }

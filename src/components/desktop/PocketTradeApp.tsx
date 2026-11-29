@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
 type PocketRoute = 'home' | 'search' | 'sell' | 'messages' | 'profile' | 'detail';
 
@@ -14,6 +14,7 @@ interface PhoneListing {
   seller: string;
   description: string;
   colorHex: string;
+  imageUrl?: string;
   status: 'active' | 'sold';
   isFavourite: boolean;
 }
@@ -40,6 +41,7 @@ const INITIAL_LISTINGS: PhoneListing[] = [
     description:
       'Factory unlocked, original box and braided USB-C cable included. Screen protector installed since day one with zero scratches.',
     colorHex: '#9c968b',
+    imageUrl: '/assets/pockettrade/iphone-15-pro.webp',
     status: 'active',
     isFavourite: true,
   },
@@ -56,6 +58,7 @@ const INITIAL_LISTINGS: PhoneListing[] = [
     description:
       'Complete with S-Pen and Spigen rugged case. Clean AMOLED display, no burn-in, dual SIM unlocked.',
     colorHex: '#636873',
+    imageUrl: '/assets/pockettrade/galaxy-s24-ultra.webp',
     status: 'active',
     isFavourite: false,
   },
@@ -72,6 +75,7 @@ const INITIAL_LISTINGS: PhoneListing[] = [
     description:
       'Great camera flagship on latest Android release. Minor micro-wear on aluminum visor, glass is spotless.',
     colorHex: '#2c3038',
+    imageUrl: '/assets/pockettrade/pixel-8-pro.webp',
     status: 'active',
     isFavourite: false,
   },
@@ -88,6 +92,7 @@ const INITIAL_LISTINGS: PhoneListing[] = [
     description:
       'Compact daily driver, Face ID and True Tone working cleanly. Comes with two MagSafe silicone cases.',
     colorHex: '#1f2633',
+    imageUrl: '/assets/pockettrade/iphone-13-mini.webp',
     status: 'active',
     isFavourite: false,
   },
@@ -104,6 +109,7 @@ const INITIAL_LISTINGS: PhoneListing[] = [
     description:
       'Leica optics, 120W HyperCharge brick included in box. Barely used as a secondary camera device.',
     colorHex: '#3f536e',
+    imageUrl: '/assets/pockettrade/xiaomi-14t-pro.webp',
     status: 'active',
     isFavourite: false,
   },
@@ -120,6 +126,7 @@ const INITIAL_LISTINGS: PhoneListing[] = [
     description:
       'Snapdragon 8 Gen 2, 100W SuperVOOC charger included. Smooth 120Hz LTPO screen and huge 5500mAh battery.',
     colorHex: '#6d90ab',
+    imageUrl: '/assets/pockettrade/oneplus-12r.svg',
     status: 'active',
     isFavourite: false,
   },
@@ -179,8 +186,100 @@ function PhoneDeviceArt({ colorHex, brand }: { colorHex: string; brand: string }
   );
 }
 
+function LazyListingImage({
+  src,
+  alt,
+  colorHex,
+  brand,
+  scrollRoot,
+  eager = false,
+}: {
+  src?: string;
+  alt: string;
+  colorHex: string;
+  brand: string;
+  scrollRoot: HTMLElement | null;
+  eager?: boolean;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [shouldLoad, setShouldLoad] = useState(Boolean(eager && src));
+  const [isLoaded, setIsLoaded] = useState(false);
+  const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    setIsLoaded(false);
+    setHasError(false);
+    setShouldLoad(Boolean(eager && src));
+  }, [src, eager]);
+
+  useEffect(() => {
+    if (!src || eager || shouldLoad) return;
+
+    const el = containerRef.current;
+    if (!el) return;
+
+    if (typeof IntersectionObserver === 'undefined') {
+      setShouldLoad(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting || entry.intersectionRatio > 0) {
+            setShouldLoad(true);
+            observer.disconnect();
+            break;
+          }
+        }
+      },
+      {
+        root: scrollRoot,
+        rootMargin: '40px 0px',
+        threshold: 0.01,
+      },
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [src, scrollRoot, eager, shouldLoad]);
+
+  return (
+    <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-[#E8EFEC]">
+      {(!src || !isLoaded || hasError) && (
+        <div className="absolute inset-0">
+          <PhoneDeviceArt colorHex={colorHex} brand={brand} />
+          {src && shouldLoad && !isLoaded && !hasError && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 animate-pulse bg-white/25"
+            />
+          )}
+        </div>
+      )}
+
+      {src && shouldLoad && !hasError && (
+        <img
+          src={src}
+          alt={alt}
+          loading={eager ? 'eager' : 'lazy'}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          draggable={false}
+          onLoad={() => setIsLoaded(true)}
+          onError={() => setHasError(true)}
+          className={`h-full w-full object-cover object-center transition-opacity duration-300 group-hover:scale-[1.03] ${
+            isLoaded ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
+    </div>
+  );
+}
+
 export function PocketTradeApp() {
   const [dark, setDark] = useState(false);
+  const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null);
   const [route, setRoute] = useState<PocketRoute>('home');
   const [listings, setListings] = useState<PhoneListing[]>(INITIAL_LISTINGS);
   const [selectedId, setSelectedId] = useState<number>(1);
@@ -369,7 +468,7 @@ export function PocketTradeApp() {
       </header>
 
       {/* Main Scrollable Content */}
-      <div className="flex-1 overflow-y-auto">
+      <div ref={setScrollRoot} className="flex-1 overflow-y-auto">
         {route === 'home' && (
           <div>
             {/* Hero Section matching Home.tsx */}
@@ -448,7 +547,13 @@ export function PocketTradeApp() {
                       className={`group cursor-pointer overflow-hidden rounded-xl border transition-shadow hover:shadow-md ${cardBg}`}
                     >
                       <div className="relative aspect-[4/3] overflow-hidden">
-                        <PhoneDeviceArt colorHex={item.colorHex} brand={item.brand} />
+                        <LazyListingImage
+                          src={item.imageUrl}
+                          alt={`${item.brand} ${item.model}`}
+                          colorHex={item.colorHex}
+                          brand={item.brand}
+                          scrollRoot={scrollRoot}
+                        />
                         <button
                           type="button"
                           onClick={(e) => {
@@ -534,8 +639,14 @@ export function PocketTradeApp() {
                     }}
                     className={`cursor-pointer overflow-hidden rounded-xl border transition-shadow hover:shadow-md ${cardBg}`}
                   >
-                    <div className="aspect-[4/3]">
-                      <PhoneDeviceArt colorHex={item.colorHex} brand={item.brand} />
+                    <div className="aspect-[4/3] overflow-hidden">
+                      <LazyListingImage
+                        src={item.imageUrl}
+                        alt={`${item.brand} ${item.model}`}
+                        colorHex={item.colorHex}
+                        brand={item.brand}
+                        scrollRoot={scrollRoot}
+                      />
                     </div>
                     <div className="space-y-1 p-3">
                       <p className="truncate text-xs font-semibold">
@@ -574,7 +685,14 @@ export function PocketTradeApp() {
             )}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="aspect-[4/3] overflow-hidden rounded-xl border border-[#DCE5E2]">
-                <PhoneDeviceArt colorHex={selectedListing.colorHex} brand={selectedListing.brand} />
+                <LazyListingImage
+                  src={selectedListing.imageUrl}
+                  alt={`${selectedListing.brand} ${selectedListing.model}`}
+                  colorHex={selectedListing.colorHex}
+                  brand={selectedListing.brand}
+                  scrollRoot={scrollRoot}
+                  eager
+                />
               </div>
               <div className="flex flex-col justify-between space-y-3">
                 <div className="space-y-2">

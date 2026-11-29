@@ -2,14 +2,22 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { linearHex } from './colorUtils';
 import { computePhoneMobileFraming } from './mobileCamera';
+import {
+  CONTACT_INFO,
+  SOCIAL_CONTACTS,
+  copyTextSafely,
+  triggerAnchorNavigation,
+} from '../config/contacts';
 
 export interface PhoneRigController {
   setOpen: (isOpen: boolean) => void;
   isOpen: () => boolean;
   getProgress: () => number;
+  showToast: (message: string) => void;
   update: (nowSec: number, dt: number) => void;
   handlePointerUp: (clientX: number, clientY: number) => boolean;
   handlePointerMove: (clientX: number, clientY: number) => boolean;
+  hitBody: (clientX: number, clientY: number) => boolean;
   dispose: () => void;
 }
 
@@ -17,19 +25,10 @@ interface PhoneRigOptions {
   camera: THREE.PerspectiveCamera;
   domElement: HTMLCanvasElement;
   maxAniso: number;
-  onDismiss: () => void;
+  onDismiss?: () => void;
+  onOpenLetterPrompt?: () => void;
   getBaseFov?: () => number;
   getViewportSize?: () => { width: number; height: number };
-}
-
-function copyTextSafely(text: string) {
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      void navigator.clipboard.writeText(text);
-    }
-  } catch {
-    // Ignore clipboard restrictions inside sandboxed iframes
-  }
 }
 
 function pRoundRect(
@@ -54,19 +53,26 @@ function pRoundRect(
 }
 
 export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
-  const { camera, domElement, maxAniso, onDismiss, getBaseFov, getViewportSize } = opts;
+  const { camera, domElement, maxAniso, onOpenLetterPrompt, getBaseFov, getViewportSize } = opts;
 
   const phoneRigGroup = new THREE.Group();
   phoneRigGroup.visible = false;
   camera.add(phoneRigGroup);
 
+  // 2x Retina backing store (1024x2048) for razor-sharp typography on angled 3D screen
+  const CANVAS_SCALE = 2;
+  const LOGICAL_W = 512;
+  const LOGICAL_H = 1024;
   const phoneCanvas = document.createElement('canvas');
-  phoneCanvas.width = 512;
-  phoneCanvas.height = 1024;
+  phoneCanvas.width = LOGICAL_W * CANVAS_SCALE;
+  phoneCanvas.height = LOGICAL_H * CANVAS_SCALE;
   const pctx = phoneCanvas.getContext('2d')!;
   const phoneTex = new THREE.CanvasTexture(phoneCanvas);
   phoneTex.colorSpace = THREE.SRGBColorSpace;
-  phoneTex.anisotropy = Math.min(maxAniso, 8);
+  phoneTex.anisotropy = Math.min(maxAniso, 16);
+  phoneTex.minFilter = THREE.LinearMipmapLinearFilter;
+  phoneTex.magFilter = THREE.LinearFilter;
+  phoneTex.generateMipmaps = true;
 
   let phoneHoverIdx = -1;
   let phoneToast = '';
@@ -82,272 +88,207 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
   const disposableTexs: THREE.Texture[] = [];
 
   function drawPhoneScreen(nowSec: number) {
-    const W = 512;
-    const H = 1024;
+    const W = LOGICAL_W;
+    const H = LOGICAL_H;
 
-    // Warm cream architectural canvas harmonizing with the 3D bedroom & HUD palette
-    pctx.fillStyle = '#fbf6f1';
+    pctx.setTransform(CANVAS_SCALE, 0, 0, CANVAS_SCALE, 0, 0);
+    pctx.textBaseline = 'alphabetic';
+
+    // 60% Dominant Neutral Canvas — clean warm editorial paper
+    pctx.fillStyle = '#faf6f2';
     pctx.fillRect(0, 0, W, H);
 
-    // 1. Top Status Bar & Minimal Dynamic Island Cutout
+    // 1. Minimal Status Bar & Dynamic Island Cutout
     pRoundRect(pctx, W * 0.5 - 52, 20, 104, 24, 12);
-    pctx.fillStyle = '#1b1121';
+    pctx.fillStyle = '#18101b';
     pctx.fill();
 
     const d = new Date();
     const hh = d.getHours() % 12 || 12;
     const mm = String(d.getMinutes()).padStart(2, '0');
     pctx.textAlign = 'left';
-    pctx.fillStyle = '#361f33';
-    pctx.font = '700 22px "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText(`${hh}:${mm}`, 34, 40);
+    pctx.fillStyle = '#241421';
+    pctx.font = '600 21px "DM Sans", "Segoe UI", system-ui, sans-serif';
+    pctx.fillText(`${hh}:${mm}`, 36, 40);
 
-    // Signal bars
     for (let b = 0; b < 4; b++) {
       const bh = 7 + b * 3.3;
-      pctx.fillStyle = b < 3 ? '#361f33' : 'rgba(54, 31, 51, 0.22)';
+      pctx.fillStyle = b < 3 ? '#241421' : 'rgba(36, 20, 33, 0.22)';
       pctx.fillRect(W - 114 + b * 7, 39 - bh, 4.5, bh);
     }
 
-    // Battery outline
-    pctx.strokeStyle = '#361f33';
+    pctx.strokeStyle = '#241421';
     pctx.lineWidth = 2;
     pRoundRect(pctx, W - 76, 22, 40, 19, 5);
     pctx.stroke();
-    pctx.fillStyle = '#361f33';
+    pctx.fillStyle = '#241421';
     pRoundRect(pctx, W - 72, 26, 29, 11, 2.5);
     pctx.fill();
     pctx.fillRect(W - 34, 28, 3, 7);
 
-    // 2. Clean Editorial Typographic Header (zero photo, zero avatar circle)
-    pctx.fillStyle = '#a06f85';
-    pctx.font = '700 14px "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('CONTACTS  ·  EDRIAN C. NIEVES', 32, 104);
+    // 2. Clean Editorial Header (zero redundant filler copy)
+    const padX = 40;
+    const contentW = W - padX * 2;
 
-    pctx.fillStyle = '#321c30';
-    pctx.font = '700 48px Georgia, "Times New Roman", serif';
-    pctx.fillText("Let's build", 32, 166);
-    pctx.fillText('something.', 32, 220);
+    pctx.fillStyle = '#241421';
+    pctx.font = '400 44px Georgia, "Times New Roman", serif';
+    pctx.fillText('Get in touch.', padX, 124);
 
-    pctx.fillStyle = '#7b5b70';
-    pctx.font = '500 18px "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('Full-Stack, Game & Interactive 3D Developer', 32, 260);
+    // Top structural hairline
+    pctx.fillStyle = 'rgba(36, 20, 33, 0.16)';
+    pctx.fillRect(padX, 152, contentW, 1);
 
-    // Crisp hairline rule
-    pctx.fillStyle = 'rgba(90, 52, 84, 0.14)';
-    pctx.fillRect(32, 288, W - 64, 1.5);
+    // 3. Row 0 — Phone Number (unboxed editorial row)
+    const r0Y = 166;
+    const r0H = 104;
+    const isR0Hov = phoneHoverIdx === 0;
+    if (isR0Hov) {
+      pRoundRect(pctx, padX - 14, r0Y, contentW + 28, r0H, 12);
+      pctx.fillStyle = '#f1e8e0';
+      pctx.fill();
+    }
 
-    // 3. Bento Card 1 (Full-width Hero GitHub Card — Deep Plum)
-    const ghX = 32;
-    const ghY = 314;
-    const ghW = W - 64;
-    const ghH = 144;
-    const isGhHov = phoneHoverIdx === 0;
-    pRoundRect(pctx, ghX, ghY, ghW, ghH, 24);
-    pctx.fillStyle = isGhHov ? '#5c3357' : '#4a2946';
-    pctx.fill();
+    pctx.fillStyle = '#7e6376';
+    pctx.font = '500 15px "DM Sans", "Segoe UI", system-ui, sans-serif';
+    pctx.fillText('Phone', padX, r0Y + 32);
 
-    // Subtle top-right geometric accent arc inside hero card
-    pctx.save();
-    pRoundRect(pctx, ghX, ghY, ghW, ghH, 24);
-    pctx.clip();
-    pctx.strokeStyle = 'rgba(244, 184, 200, 0.14)';
-    pctx.lineWidth = 2;
-    pctx.beginPath();
-    pctx.arc(ghX + ghW - 24, ghY + 18, 78, 0, Math.PI * 2);
-    pctx.stroke();
-    pctx.beginPath();
-    pctx.arc(ghX + ghW - 24, ghY + 18, 46, 0, Math.PI * 2);
-    pctx.stroke();
-    pctx.restore();
-
-    // Code brackets icon + "TAP TO COPY" cue
-    pctx.strokeStyle = '#f4b8c8';
-    pctx.lineWidth = 2.4;
-    pctx.lineCap = 'round';
-    pctx.lineJoin = 'round';
-    const icx = ghX + 42;
-    const icy = ghY + 42;
-    pctx.beginPath();
-    pctx.moveTo(icx - 6, icy - 8);
-    pctx.lineTo(icx - 14, icy);
-    pctx.lineTo(icx - 6, icy + 8);
-    pctx.moveTo(icx + 6, icy - 8);
-    pctx.lineTo(icx + 14, icy);
-    pctx.lineTo(icx + 6, icy + 8);
-    pctx.moveTo(icx + 2, icy - 9);
-    pctx.lineTo(icx - 2, icy + 9);
-    pctx.stroke();
-
-    pctx.fillStyle = 'rgba(255, 244, 240, 0.62)';
-    pctx.font = '700 12px "DM Sans", "Segoe UI", system-ui, sans-serif';
     pctx.textAlign = 'right';
-    pctx.fillText('TAP TO COPY', ghX + ghW - 26, ghY + 46);
+    pctx.fillStyle = isR0Hov ? '#241421' : '#9c8395';
+    pctx.font = '500 14.5px "DM Sans", "Segoe UI", system-ui, sans-serif';
+    pctx.fillText(isR0Hov ? 'Copy ↗' : 'Copy', padX + contentW, r0Y + 32);
     pctx.textAlign = 'left';
 
-    pctx.fillStyle = '#fff8f4';
-    pctx.font = '700 26px "Manrope", "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('github.com/EN-rain', ghX + 26, ghY + 96);
+    pctx.fillStyle = '#241421';
+    pctx.font = '600 30px "Manrope", "DM Sans", "Segoe UI", system-ui, sans-serif';
+    pctx.fillText(CONTACT_INFO.phoneDisplay, padX, r0Y + 78);
 
-    pctx.fillStyle = '#e5cad6';
-    pctx.font = '500 15.5px "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('Open-source code, games & plugins', ghX + 26, ghY + 123);
+    pctx.fillStyle = 'rgba(36, 20, 33, 0.12)';
+    pctx.fillRect(padX, r0Y + r0H + 8, contentW, 1);
 
-    // 4. Bento Middle Row — 2 Square Cards side by side (Say Hello + Featured Stack)
-    const tileY = 476;
-    const tileH = 166;
-    const tileGap = 16;
-    const tileW = (W - 64 - tileGap) * 0.5;
+    // 4. Row 1 — Email Address (unboxed editorial row)
+    const r1Y = 286;
+    const r1H = 104;
+    const isR1Hov = phoneHoverIdx === 1;
+    if (isR1Hov) {
+      pRoundRect(pctx, padX - 14, r1Y, contentW + 28, r1H, 12);
+      pctx.fillStyle = '#f1e8e0';
+      pctx.fill();
+    }
 
-    // Left Tile: Send Hello (warm blush surface)
-    const t0X = 32;
-    const isT0Hov = phoneHoverIdx === 1;
-    pRoundRect(pctx, t0X, tileY, tileW, tileH, 24);
-    pctx.fillStyle = isT0Hov ? '#f0ced9' : '#f6dfe7';
+    pctx.fillStyle = '#7e6376';
+    pctx.font = '500 15px "DM Sans", "Segoe UI", system-ui, sans-serif';
+    pctx.fillText('Email', padX, r1Y + 32);
+
+    pctx.textAlign = 'right';
+    pctx.fillStyle = isR1Hov ? '#241421' : '#9c8395';
+    pctx.font = '500 14.5px "DM Sans", "Segoe UI", system-ui, sans-serif';
+    pctx.fillText(isR1Hov ? 'Copy ↗' : 'Copy', padX + contentW, r1Y + 32);
+    pctx.textAlign = 'left';
+
+    pctx.fillStyle = '#241421';
+    pctx.font = '600 22px "Manrope", "DM Sans", "Segoe UI", system-ui, sans-serif';
+    pctx.fillText(CONTACT_INFO.email, padX, r1Y + 76);
+
+    pctx.fillStyle = 'rgba(36, 20, 33, 0.12)';
+    pctx.fillRect(padX, r1Y + r1H + 8, contentW, 1);
+
+    // 5. Clean Unboxed Socials List with crisp official SVG brand icons
+    const socialStartY = 414;
+    const socialRowH = 66;
+    const iconSize = 22;
+
+    SOCIAL_CONTACTS.forEach((item, i) => {
+      const sy = socialStartY + i * socialRowH;
+      const isSocialHov = phoneHoverIdx === 3 + i;
+      if (isSocialHov) {
+        pRoundRect(pctx, padX - 14, sy + 4, contentW + 28, socialRowH - 8, 12);
+        pctx.fillStyle = '#f1e8e0';
+        pctx.fill();
+      }
+
+      // Crisp 24x24 official brand SVG icon rendered via Path2D at 2x Retina scale
+      pctx.save();
+      pctx.translate(padX, sy + (socialRowH - iconSize) * 0.5);
+      pctx.scale(iconSize / 24, iconSize / 24);
+      pctx.fillStyle = '#241421';
+      pctx.fill(new Path2D(item.iconPath));
+      pctx.restore();
+
+      pctx.fillStyle = '#241421';
+      pctx.font = '600 20.5px "Manrope", "DM Sans", "Segoe UI", system-ui, sans-serif';
+      pctx.fillText(item.label, padX + iconSize + 14, sy + 40);
+
+      pctx.textAlign = 'right';
+      pctx.fillStyle = isSocialHov ? '#241421' : '#7a6073';
+      pctx.font = '500 17px "DM Sans", "Segoe UI", system-ui, sans-serif';
+      const rightLabel =
+        item.actionType === 'copy' ? item.handle : `${item.handle}  ↗`;
+      pctx.fillText(rightLabel, padX + contentW, sy + 40);
+      pctx.textAlign = 'left';
+
+      if (i < SOCIAL_CONTACTS.length - 1) {
+        pctx.fillStyle = 'rgba(36, 20, 33, 0.09)';
+        pctx.fillRect(padX, sy + socialRowH, contentW, 1);
+      }
+    });
+
+    // 6. Single Dominant Primary Action: Send a Letter
+    const r2Y = 716;
+    const r2H = 104;
+    const isR2Hov = phoneHoverIdx === 2;
+    pRoundRect(pctx, padX, r2Y, contentW, r2H, 16);
+    pctx.fillStyle = isR2Hov ? '#3c2137' : '#261523';
     pctx.fill();
-    pctx.strokeStyle = 'rgba(90, 52, 84, 0.12)';
-    pctx.lineWidth = 1.2;
-    pctx.stroke();
 
-    // Paper plane icon in plum badge
-    pRoundRect(pctx, t0X + 22, tileY + 22, 44, 44, 14);
-    pctx.fillStyle = '#fff8f4';
-    pctx.fill();
-    pctx.strokeStyle = '#5a3454';
+    pctx.fillStyle = '#faf6f2';
+    pctx.font = '400 27px Georgia, "Times New Roman", serif';
+    pctx.fillText('Send a Letter', padX + 26, r2Y + 48);
+
+    pctx.fillStyle = '#cbb7c6';
+    pctx.font = '400 15.5px "DM Sans", "Segoe UI", system-ui, sans-serif';
+    pctx.fillText('Write a direct message', padX + 26, r2Y + 79);
+
+    const arrowX = padX + contentW - 32 + (isR2Hov ? 4 : 0);
+    const arrowY = r2Y + 52;
+    pctx.strokeStyle = '#f2c6d4';
     pctx.lineWidth = 2.2;
     pctx.lineCap = 'round';
     pctx.lineJoin = 'round';
     pctx.beginPath();
-    pctx.moveTo(t0X + 34, tileY + 44);
-    pctx.lineTo(t0X + 54, tileY + 35);
-    pctx.lineTo(t0X + 46, tileY + 54);
-    pctx.lineTo(t0X + 42, tileY + 46);
-    pctx.closePath();
+    pctx.moveTo(arrowX - 18, arrowY);
+    pctx.lineTo(arrowX, arrowY);
+    pctx.moveTo(arrowX - 7, arrowY - 7);
+    pctx.lineTo(arrowX, arrowY);
+    pctx.lineTo(arrowX - 7, arrowY + 7);
     pctx.stroke();
 
-    pctx.fillStyle = '#321c30';
-    pctx.font = '700 22px "Manrope", "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('Say Hello', t0X + 22, tileY + 114);
+    // 7. Quiet Unboxed Secondary Link: Resume PDF
+    const r3Y = 856;
+    const isR3Hov = phoneHoverIdx === 7;
+    pctx.textAlign = 'center';
+    pctx.fillStyle = isR3Hov ? '#8a2e46' : '#6e5668';
+    pctx.font = '500 16.5px "DM Sans", "Segoe UI", system-ui, sans-serif';
+    pctx.fillText('View Resume (PDF)  ↗', W * 0.5, r3Y + 14);
+    const resumeTextW = pctx.measureText('View Resume (PDF)  ↗').width;
+    pctx.fillStyle = isR3Hov ? '#8a2e46' : 'rgba(110, 86, 104, 0.35)';
+    pctx.fillRect(W * 0.5 - resumeTextW * 0.5, r3Y + 21, resumeTextW, 1.2);
+    pctx.textAlign = 'left';
 
-    pctx.fillStyle = '#7a526c';
-    pctx.font = '500 15px "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('Send a quick ping', t0X + 22, tileY + 140);
-
-    // Right Tile: Portfolio / Works (crisp white surface)
-    const t1X = t0X + tileW + tileGap;
-    const isT1Hov = phoneHoverIdx === 2;
-    pRoundRect(pctx, t1X, tileY, tileW, tileH, 24);
-    pctx.fillStyle = isT1Hov ? '#f5ece5' : '#ffffff';
-    pctx.fill();
-    pctx.strokeStyle = 'rgba(90, 52, 84, 0.12)';
-    pctx.lineWidth = 1.2;
-    pctx.stroke();
-
-    // Stacked layers icon in blush badge
-    pRoundRect(pctx, t1X + 22, tileY + 22, 44, 44, 14);
-    pctx.fillStyle = '#faedf1';
-    pctx.fill();
-    pctx.strokeStyle = '#c85b77';
-    pctx.lineWidth = 2.1;
-    pctx.beginPath();
-    pctx.moveTo(t1X + 44, tileY + 34);
-    pctx.lineTo(t1X + 55, tileY + 40);
-    pctx.lineTo(t1X + 44, tileY + 46);
-    pctx.lineTo(t1X + 33, tileY + 40);
-    pctx.closePath();
-    pctx.stroke();
-    pctx.beginPath();
-    pctx.moveTo(t1X + 33, tileY + 46);
-    pctx.lineTo(t1X + 44, tileY + 52);
-    pctx.lineTo(t1X + 55, tileY + 46);
-    pctx.stroke();
-
-    pctx.fillStyle = '#321c30';
-    pctx.font = '700 22px "Manrope", "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('6 Projects', t1X + 22, tileY + 114);
-
-    pctx.fillStyle = '#7a5b70';
-    pctx.font = '500 15px "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('CHEMQuest · Tsuki', t1X + 22, tileY + 140);
-
-    // 5. Bento Bottom Wide Card — Two-Column Details (Education | Location)
-    const infoX = 32;
-    const infoY = 660;
-    const infoW = W - 64;
-    const infoH = 128;
-    const isInfoHov = phoneHoverIdx === 3;
-    pRoundRect(pctx, infoX, infoY, infoW, infoH, 24);
-    pctx.fillStyle = isInfoHov ? '#f5ece5' : '#ffffff';
-    pctx.fill();
-    pctx.strokeStyle = 'rgba(90, 52, 84, 0.12)';
-    pctx.lineWidth = 1.2;
-    pctx.stroke();
-
-    // Vertical hairline divider
-    pctx.fillStyle = 'rgba(90, 52, 84, 0.12)';
-    pctx.fillRect(infoX + infoW * 0.5, infoY + 24, 1.2, infoH - 48);
-
-    // Left column: Education
-    pctx.fillStyle = '#a06f85';
-    pctx.font = '700 12px "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('EDUCATION', infoX + 24, infoY + 38);
-
-    pctx.fillStyle = '#321c30';
-    pctx.font = '700 21px "Manrope", "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('BSIT · WIT', infoX + 24, infoY + 72);
-
-    pctx.fillStyle = '#7a5b70';
-    pctx.font = '500 14.5px "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('Class of 2026', infoX + 24, infoY + 100);
-
-    // Right column: Location
-    const col2X = infoX + infoW * 0.5 + 24;
-    pctx.fillStyle = '#a06f85';
-    pctx.font = '700 12px "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('LOCATION', col2X, infoY + 38);
-
-    pctx.fillStyle = '#321c30';
-    pctx.font = '700 21px "Manrope", "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('Iloilo, PH', col2X, infoY + 72);
-
-    pctx.fillStyle = '#7a5b70';
-    pctx.font = '500 14.5px "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.fillText('GMT +8 · Available', col2X, infoY + 100);
-
-    // 6. Floating Feedback Toast (when tapped)
+    // 8. Floating Feedback Toast (when tapped)
     if (phoneToast && nowSec < phoneToastUntil) {
-      pRoundRect(pctx, 52, 816, W - 104, 52, 26);
-      pctx.fillStyle = '#361f33';
+      pRoundRect(pctx, padX, 906, contentW, 48, 10);
+      pctx.fillStyle = '#261523';
       pctx.fill();
-      pctx.fillStyle = '#fff8f4';
-      pctx.font = '600 17px "DM Sans", "Segoe UI", system-ui, sans-serif';
+      pctx.fillStyle = '#faf6f2';
+      pctx.font = '500 16px "DM Sans", "Segoe UI", system-ui, sans-serif';
       pctx.textAlign = 'center';
-      pctx.fillText(phoneToast, W * 0.5, 848);
+      pctx.fillText(phoneToast, W * 0.5, 936);
       pctx.textAlign = 'left';
     }
 
-    // 7. Clean Interactive "Put Away" Button + Minimal Home Indicator
-    const closeBtnW = 224;
-    const closeBtnH = 50;
-    const closeBtnX = (W - closeBtnW) * 0.5;
-    const closeBtnY = 900;
-    const isCloseHov = phoneHoverIdx === 99;
-    pRoundRect(pctx, closeBtnX, closeBtnY, closeBtnW, closeBtnH, 25);
-    pctx.fillStyle = isCloseHov ? '#efe2db' : '#f4eae3';
-    pctx.fill();
-    pctx.strokeStyle = isCloseHov ? 'rgba(90, 52, 84, 0.34)' : 'rgba(90, 52, 84, 0.16)';
-    pctx.lineWidth = 1.2;
-    pctx.stroke();
-
-    pctx.fillStyle = '#4a2946';
-    pctx.font = '600 17px "DM Sans", "Segoe UI", system-ui, sans-serif';
-    pctx.textAlign = 'center';
-    pctx.fillText('Put Phone Away', W * 0.5, closeBtnY + 31);
-    pctx.textAlign = 'left';
-
-    // Minimal Home Bar
+    // Minimal Bottom Home Bar
     pRoundRect(pctx, W * 0.5 - 82, H - 30, 164, 6.5, 3.25);
-    pctx.fillStyle = isCloseHov ? '#5a3454' : 'rgba(54, 31, 51, 0.24)';
+    pctx.fillStyle = 'rgba(36, 20, 33, 0.22)';
     pctx.fill();
 
     lastPhoneMinuteKey = `${hh}:${mm}`;
@@ -356,6 +297,11 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
   }
 
   drawPhoneScreen(0);
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    void document.fonts.ready.then(() => {
+      if (!disposed) drawPhoneScreen(performance.now() * 0.001);
+    });
+  }
 
   // Rounded-corner screen mesh
   const swP = 0.068;
@@ -398,7 +344,7 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
       uniform sampler2D uMap;
       varying vec2 vUv;
       void main() {
-        vec4 texel = texture2D(uMap, vUv);
+        vec4 texel = texture2D(uMap, vUv, -0.35);
         gl_FragColor = vec4(texel.rgb, 0.0);
       }
     `,
@@ -769,35 +715,47 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
   raycaster.layers.set(2);
   const pointer = new THREE.Vector2();
 
+  function updatePointerFromClient(clientX: number, clientY: number) {
+    const rect = domElement.getBoundingClientRect();
+    const w = rect.width || domElement.clientWidth || window.innerWidth || 1;
+    const h = rect.height || domElement.clientHeight || window.innerHeight || 1;
+    pointer.x = ((clientX - rect.left) / w) * 2 - 1;
+    pointer.y = -((clientY - rect.top) / h) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+  }
+
   function hitPhoneScreen(clientX: number, clientY: number): number {
     if (!phoneRigGroup.visible || phoneProgress < 0.7) return -1;
-    const w = domElement.clientWidth || window.innerWidth || 1;
-    const h = domElement.clientHeight || window.innerHeight || 1;
-    pointer.x = (clientX / w) * 2 - 1;
-    pointer.y = -(clientY / h) * 2 + 1;
-    raycaster.setFromCamera(pointer, camera);
+    updatePointerFromClient(clientX, clientY);
     const hits = raycaster.intersectObject(phoneScreenMesh, false);
     if (hits.length === 0 || !hits[0].uv) return -1;
-    const px = hits[0].uv.x * 512;
-    const py = (1.0 - hits[0].uv.y) * 1024;
-    // Put Away button or bottom home bar
-    if (py >= 896) return 99;
-    // Bento Card 0: Hero GitHub
-    if (px >= 32 && px <= 480 && py >= 314 && py <= 458) return 0;
-    // Bento Middle Row: Tile 1 (Say Hello) & Tile 2 (6 Projects)
-    const tileW = (512 - 64 - 16) * 0.5;
-    if (py >= 476 && py <= 642) {
-      if (px >= 32 && px <= 32 + tileW) return 1;
-      if (px >= 32 + tileW + 16 && px <= 480) return 2;
+    const px = hits[0].uv.x * LOGICAL_W;
+    const py = (1.0 - hits[0].uv.y) * LOGICAL_H;
+    if (px >= 26 && px <= 486) {
+      // Row 0: Phone Number
+      if (py >= 166 && py <= 270) return 0;
+      // Row 1: Email Address
+      if (py >= 286 && py <= 390) return 1;
+      // Rows 3..6: Social links hairline list (GitHub, LinkedIn, Facebook, Discord)
+      if (py >= 414 && py < 414 + SOCIAL_CONTACTS.length * 66) {
+        const sIdx = Math.floor((py - 414) / 66);
+        if (sIdx >= 0 && sIdx < SOCIAL_CONTACTS.length) return 3 + sIdx;
+      }
+      // Primary CTA: Send a Letter
+      if (py >= 716 && py <= 820) return 2;
+      // Quiet Footer Link: Resume PDF
+      if (py >= 842 && py <= 892) return 7;
     }
-    // Bento Bottom Wide Card: Education / Location
-    if (px >= 32 && px <= 480 && py >= 660 && py <= 788) return 3;
     return -1;
   }
 
   return {
     setOpen(isOpen: boolean) {
       phoneTarget = isOpen ? 1.0 : 0.0;
+      if (!isOpen && phoneHoverIdx !== -1) {
+        phoneHoverIdx = -1;
+        drawPhoneScreen(performance.now() * 0.001);
+      }
     },
     isOpen() {
       return phoneTarget > 0.5;
@@ -805,12 +763,23 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
     getProgress() {
       return phoneProgress;
     },
+    showToast(message: string) {
+      const nowSec = performance.now() * 0.001;
+      phoneToast = message;
+      phoneToastUntil = nowSec + 2.8;
+      drawPhoneScreen(nowSec);
+    },
     update(nowSec: number, dt: number) {
       const step = Math.min(dt || 0.016, 0.05) * 2.4;
       if (Math.abs(phoneProgress - phoneTarget) > 0.001) {
         phoneProgress +=
           Math.sign(phoneTarget - phoneProgress) *
           Math.min(Math.abs(phoneTarget - phoneProgress), step);
+      } else {
+        phoneProgress = phoneTarget;
+      }
+      if (phoneTarget === 0 && phoneProgress <= 0.005) {
+        phoneProgress = 0;
       }
       const k = phoneProgress;
       const e = 1.0 - Math.pow(1.0 - k, 3.0);
@@ -824,6 +793,9 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
       const targetFov = baseCameraFov + (phoneFraming.zoomedFov - baseCameraFov) * e;
       if (Math.abs(camera.fov - targetFov) > 0.005) {
         camera.fov = targetFov;
+        camera.updateProjectionMatrix();
+      } else if (phoneTarget === 0 && phoneProgress === 0 && camera.fov !== baseCameraFov) {
+        camera.fov = baseCameraFov;
         camera.updateProjectionMatrix();
       }
 
@@ -855,35 +827,45 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
     },
     handlePointerUp(clientX: number, clientY: number): boolean {
       const idx = hitPhoneScreen(clientX, clientY);
-      if (idx === 99) {
-        phoneTarget = 0.0;
-        onDismiss();
-        return true;
-      }
+      const nowSec = performance.now() * 0.001;
       if (idx === 0) {
-        copyTextSafely('https://github.com/EN-rain');
-        phoneToast = 'Copied github.com/EN-rain';
-        phoneToastUntil = performance.now() * 0.001 + 2.6;
-        drawPhoneScreen(performance.now() * 0.001);
+        copyTextSafely(CONTACT_INFO.phoneDisplay);
+        phoneToast = `Copied ${CONTACT_INFO.phoneDisplay}`;
+        phoneToastUntil = nowSec + 2.6;
+        drawPhoneScreen(nowSec);
         return true;
       }
       if (idx === 1) {
-        phoneToast = 'Hello sent to Edrian!';
-        phoneToastUntil = performance.now() * 0.001 + 2.6;
-        drawPhoneScreen(performance.now() * 0.001);
+        copyTextSafely(CONTACT_INFO.email);
+        phoneToast = `Copied ${CONTACT_INFO.email}`;
+        phoneToastUntil = nowSec + 2.6;
+        drawPhoneScreen(nowSec);
         return true;
       }
       if (idx === 2) {
-        phoneToast = 'Open Works on the desk monitor';
-        phoneToastUntil = performance.now() * 0.001 + 2.6;
-        drawPhoneScreen(performance.now() * 0.001);
+        onOpenLetterPrompt?.();
         return true;
       }
-      if (idx === 3) {
-        copyTextSafely('Iloilo City, Philippines');
-        phoneToast = 'BSIT · WIT · Iloilo City, PH';
-        phoneToastUntil = performance.now() * 0.001 + 2.6;
-        drawPhoneScreen(performance.now() * 0.001);
+      if (idx >= 3 && idx <= 6) {
+        const social = SOCIAL_CONTACTS[idx - 3];
+        if (social) {
+          if (social.actionType === 'copy' && social.copyValue) {
+            copyTextSafely(social.copyValue);
+            phoneToast = `Copied Discord: ${social.copyValue}`;
+          } else if (social.url) {
+            triggerAnchorNavigation(social.url, { newTab: true });
+            phoneToast = `Opening ${social.label}...`;
+          }
+          phoneToastUntil = nowSec + 2.6;
+          drawPhoneScreen(nowSec);
+          return true;
+        }
+      }
+      if (idx === 7) {
+        triggerAnchorNavigation(CONTACT_INFO.resumeUrl, { newTab: true });
+        phoneToast = 'Opening Resume PDF...';
+        phoneToastUntil = nowSec + 2.6;
+        drawPhoneScreen(nowSec);
         return true;
       }
       return false;
@@ -897,6 +879,11 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
       }
       return idx >= 0;
     },
+    hitBody(clientX: number, clientY: number): boolean {
+      if (!phoneRigGroup.visible || phoneProgress < 0.35) return false;
+      updatePointerFromClient(clientX, clientY);
+      return raycaster.intersectObject(phoneRigGroup, true).length > 0;
+    },
     dispose() {
       disposed = true;
       phoneScreenGeo.dispose();
@@ -906,8 +893,9 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
       for (const g of disposableGeos) g.dispose();
       for (const m of disposableMats) m.dispose();
       for (const t of disposableTexs) t.dispose();
-      if (camera.fov !== baseCameraFov) {
-        camera.fov = baseCameraFov;
+      const resetFov = getBaseFov ? getBaseFov() : initialCameraFov;
+      if (camera.fov !== resetFov) {
+        camera.fov = resetFov;
         camera.updateProjectionMatrix();
       }
       camera.remove(phoneRigGroup);

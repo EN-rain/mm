@@ -7,6 +7,7 @@ import {
   DEFAULT_WIN_POS,
   DEFAULT_WIN_SIZE,
   DESKTOP_FONT_STACK,
+  DESKTOP_WALLPAPER_URL,
   DESKTOP_WORKAREA_H,
   formatDesktopClock,
   MONITOR_TASKBAR_H,
@@ -15,6 +16,7 @@ import {
 } from '../scene/desktopLayout';
 import { DESKTOP_APPS, type DesktopAppId, type DesktopAppMeta } from './desktop/types';
 import { AppHomeView } from './desktop/AppHomeView';
+import { DesktopMusicWidget } from './desktop/DesktopMusicWidget';
 import {
   createInitialAppViews,
   getAppHomeContent,
@@ -33,14 +35,12 @@ const ChemQuestApp = lazy(() =>
 const TypeDuelApp = lazy(() =>
   import('./desktop/TypeDuelApp').then((m) => ({ default: m.TypeDuelApp })),
 );
-const TsukiAIApp = lazy(() =>
-  import('./desktop/TsukiAIApp').then((m) => ({ default: m.TsukiAIApp })),
-);
 
 interface DesktopMonitorOverlayProps {
   rect: MonitorViewportRect | null;
   activeAppId: DesktopAppId | null;
   visible: boolean;
+  isMobile?: boolean;
   onSelectApp: (appId: DesktopAppId | null) => void;
   onSyncDesktopState?: (state: DesktopSyncedState) => void;
   onExitMonitor: () => void;
@@ -77,30 +77,27 @@ const AppIconGraphic = memo(function AppIconGraphic({
 });
 
 /**
- * Clean flat geometric Linux (GNOME / Debian / Arch dark Adwaita style) vector wallpaper
- * No grids, no neon gradients, no blur orbs.
+ * Minimalistic pastel plum-rose layered silk wallpaper matching the bedroom palette,
+ * with a deep dusty-plum fallback gradient and light left-edge scrim for icon legibility.
  */
-const LinuxGeometricWallpaper = memo(function LinuxGeometricWallpaper() {
+const DesktopWallpaper = memo(function DesktopWallpaper() {
   return (
     <div
-      className="pointer-events-none absolute inset-x-0 top-0 overflow-hidden bg-[#1b1f27]"
+      className="pointer-events-none absolute inset-x-0 top-0 overflow-hidden bg-gradient-to-br from-[#38273e] via-[#7c5674] to-[#cfa3b6]"
       style={{ height: `${DESKTOP_WORKAREA_H}px` }}
     >
-      <svg
-        viewBox="0 0 1024 576"
-        preserveAspectRatio="none"
-        className="block h-full w-full"
-      >
-        {/* Flat layered geometric facets inspired by GNOME Adwaita Dark / Kali / Arch wallpapers */}
-        <polygon points="0,0 1024,0 1024,576 0,576" fill="#1b1f27" />
-        <polygon points="0,0 680,0 410,576 0,576" fill="#20252f" />
-        <polygon points="680,0 1024,0 1024,390 490,260" fill="#252b37" />
-        <polygon points="490,260 1024,390 1024,576 340,576" fill="#181c24" />
-        <polygon points="210,0 680,0 490,260 120,175" fill="#28303d" />
-        <polygon points="0,190 490,260 340,576 0,576" fill="#1d222b" />
-        <polygon points="490,260 820,140 1024,390" fill="#2c3442" />
-        <polygon points="340,576 490,260 735,576" fill="#222832" />
-      </svg>
+      <img
+        src={DESKTOP_WALLPAPER_URL}
+        alt=""
+        aria-hidden="true"
+        draggable={false}
+        referrerPolicy="no-referrer"
+        className="block h-full w-full object-cover object-center select-none"
+      />
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 bg-gradient-to-r from-[#231729]/25 via-transparent to-transparent"
+      />
     </div>
   );
 });
@@ -109,6 +106,7 @@ export function DesktopMonitorOverlay({
   rect,
   activeAppId,
   visible,
+  isMobile = false,
   onSelectApp,
   onSyncDesktopState,
 }: DesktopMonitorOverlayProps) {
@@ -152,23 +150,24 @@ export function DesktopMonitorOverlay({
 
   // Track opened apps in the taskbar (only show apps that have been opened and not closed)
   useEffect(() => {
-    if (activeAppId) {
+    if (activeAppId && !isMobile) {
       setOpenApps((prev) => (prev.includes(activeAppId) ? prev : [...prev, activeAppId]));
     }
-  }, [activeAppId]);
+  }, [activeAppId, isMobile]);
 
   // Sync desktop state back to 3D monitorOS texture once settled (avoid 2K canvas redraw per drag pixel)
   useEffect(() => {
     if (draggingIconId !== null || draggingWindow) return;
     onSyncDesktopState?.({
-      activeAppId,
-      openApps,
-      minimized,
-      maximized,
+      activeAppId: isMobile ? null : activeAppId,
+      openApps: isMobile ? [] : openApps,
+      minimized: isMobile ? false : minimized,
+      maximized: isMobile ? false : maximized,
       winPos,
       iconPositions,
     });
   }, [
+    isMobile,
     activeAppId,
     openApps,
     minimized,
@@ -327,8 +326,8 @@ export function DesktopMonitorOverlay({
         }}
         className="absolute overflow-clip"
       >
-        {/* 1. Clean Linux Geometric Dark Wallpaper (no grid, no gradient glow) */}
-        <LinuxGeometricWallpaper />
+        {/* 1. Minimalistic Pastel Plum & Rose Desktop Wallpaper */}
+        <DesktopWallpaper />
 
         {/* 2. Draggable Desktop Shortcut Icons (with reliable setPointerCapture drag-hold) */}
         <div
@@ -393,11 +392,14 @@ export function DesktopMonitorOverlay({
                     origY: pos.y,
                     moved: false,
                   };
-                  setDraggingIconId(app.id);
+                  if (!isMobile) {
+                    setDraggingIconId(app.id);
+                  }
                 }}
                 onPointerMove={(e) => {
                   const d = iconDragRef.current;
                   if (!d || d.id !== app.id || d.pointerId !== e.pointerId) return;
+                  if (isMobile) return;
                   e.preventDefault();
                   e.stopPropagation();
                   const dx = (e.clientX - d.startClientX) / Math.max(0.1, scaleX);
@@ -419,12 +421,14 @@ export function DesktopMonitorOverlay({
                   if (e.currentTarget.hasPointerCapture(e.pointerId)) {
                     e.currentTarget.releasePointerCapture(e.pointerId);
                   }
-                  const wasMoved = d.moved;
+                  const wasMoved = isMobile
+                    ? Math.hypot(e.clientX - d.startClientX, e.clientY - d.startClientY) > 18
+                    : d.moved;
                   iconDragRef.current = null;
                   setDraggingIconId(null);
 
                   if (!wasMoved) {
-                    if (activeAppId === app.id && minimized) {
+                    if (!isMobile && activeAppId === app.id && minimized) {
                       setMinimized(false);
                       setIsEntered(false);
                       requestAnimationFrame(() => setIsEntered(true));
@@ -443,20 +447,25 @@ export function DesktopMonitorOverlay({
                 className={`group absolute flex flex-col items-center justify-start rounded-[10px] border-0 bg-transparent p-0 pt-[9px] select-none focus:outline-none ${
                   isDragging
                     ? 'z-30 cursor-grabbing bg-white/15 ring-1 ring-sky-400/60'
-                    : 'cursor-grab hover:bg-white/10 hover:ring-1 hover:ring-white/15'
+                    : isMobile
+                      ? 'cursor-pointer active:bg-white/15'
+                      : 'cursor-grab hover:bg-white/10 hover:ring-1 hover:ring-white/15'
                 }`}
               >
                 <AppIconGraphic app={app} size="lg" />
-                <span className="mt-2 text-center text-[12px] leading-none font-semibold text-zinc-100 drop-shadow">
+                <span className="mt-2 text-center text-[12px] leading-none font-semibold text-zinc-100 drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]">
                   {app.shortLabel}
                 </span>
               </button>
             );
           })}
+
+          {/* Bottom-right 3D Speaker Music Player Widget */}
+          {!isMobile && <DesktopMusicWidget />}
         </div>
 
         {/* 3. Draggable & Animated Application Window (with pointer capture on titlebar + drag shield over iframe/canvas) */}
-        {activeApp && (
+        {!isMobile && activeApp && (
           <div
             style={
               maximized
@@ -655,9 +664,7 @@ export function DesktopMonitorOverlay({
                       <span>Home</span>
                     </button>
                     <span className="text-[11px] font-medium text-zinc-400">
-                      {activeApp.id === 'tsukiai'
-                        ? 'Chat with Tsuki'
-                        : `${activeApp.name} · Interactive Demo`}
+                      {`${activeApp.name} · Interactive Demo`}
                     </span>
                   </div>
 
@@ -673,7 +680,6 @@ export function DesktopMonitorOverlay({
                       {activeApp.id === 'studentflow' && <StudentFlowApp />}
                       {activeApp.id === 'chemquest' && <ChemQuestApp />}
                       {activeApp.id === 'typeduel' && <TypeDuelApp />}
-                      {activeApp.id === 'tsukiai' && <TsukiAIApp />}
                     </Suspense>
                   </div>
                 </>
@@ -683,7 +689,7 @@ export function DesktopMonitorOverlay({
         )}
 
         {/* Taskbar Right-Click Context Menu */}
-        {taskbarMenu && (
+        {!isMobile && taskbarMenu && (
           <div
             data-testid="taskbar-context-menu"
             role="menu"
@@ -750,7 +756,7 @@ export function DesktopMonitorOverlay({
           <div className="flex items-center">
             {/* Opened Applications ONLY */}
             <div className="flex items-center gap-[6px]">
-              {openApps.map((appId, idx) => {
+              {!isMobile && openApps.map((appId, idx) => {
                 const app = DESKTOP_APPS.find((a) => a.id === appId);
                 if (!app) return null;
                 const isAct = activeAppId === app.id;

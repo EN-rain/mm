@@ -17,14 +17,28 @@ export const DESKTOP_BASE_FOV = 53;
 export const DESKTOP_PHONE_ZOOM_FOV = 43;
 
 /**
- * Returns true strictly for portrait or narrow mobile/tablet viewports.
- * Standard desktop/landscape viewports (> 768px wide and aspect >= 1.0) always
- * return false so desktop camera behavior stays 100% untouched.
+ * Returns true strictly for portrait/narrow viewports and landscape phones.
+ * Standard desktop/landscape viewports (> 768px wide, aspect >= 1.0, and height > 500px)
+ * always return false so desktop camera behavior stays 100% untouched.
  */
 export function isMobileCameraViewport(width: number, height: number): boolean {
   if (width <= 0 || height <= 0) return false;
   const aspect = width / height;
-  return aspect < 1.0 || width <= 768;
+  return aspect < 1.0 || width <= 768 || (height <= 500 && width <= 1024);
+}
+
+/**
+ * Returns true when a mobile phone is held sideways (landscape).
+ * Desktop monitors and narrow desktop browser windows (fine pointer + height > 500)
+ * always return false.
+ */
+export function isMobilePhoneLandscape(
+  width: number,
+  height: number,
+  isCoarsePointer = false,
+): boolean {
+  if (width <= 0 || height <= 0 || width <= height) return false;
+  return (height <= 500 && width <= 1024) || (isCoarsePointer && width <= 960 && height <= 560);
 }
 
 /**
@@ -43,10 +57,19 @@ export function getBaseCameraFov(width: number, height: number): number {
 }
 
 /**
- * Adapts a desktop camera pose (position & lookAt target) so the full horizontal
- * subject fits inside narrow/portrait mobile viewports without clipping.
- * Desktop viewports receive exact untouched clones of desktopPos & desktopTarget.
+ * Adapts a desktop camera pose (position & lookAt target) for narrow/portrait
+ * mobile viewports:
+ * - 'default': pulls back cleanly so the tabletop + closed diary fit horizontally.
+ * - 'bookOpen': zooms strictly onto the single LEFT diary page (image above,
+ *   description below) so text and photos are large and crisp on phones.
+ * - 'works': zooms closely onto the 2x3 app icons cluster on the desk monitor
+ *   (caller passes the apps-cluster pose on mobile) so icons are large and easy to tap.
+ *
+ * Desktop viewports always receive exact untouched clones of desktopPos & desktopTarget.
  */
+export const MOBILE_BOOK_LEFT_PAGE_OFFSET_X = -0.0805;
+export const MOBILE_BOOK_LEFT_PAGE_OFFSET_Z = -0.008;
+
 export function computeAdaptedCameraPose(
   mode: AdaptedCameraMode,
   desktopPos: THREE.Vector3,
@@ -63,7 +86,7 @@ export function computeAdaptedCameraPose(
   }
 
   const aspect = width / height;
-  const halfTanV = Math.tan(THREE.MathUtils.degToRad(fovDeg * 0.5));
+  const halfTanV = Math.max(0.08, Math.tan(THREE.MathUtils.degToRad(fovDeg * 0.5)));
   const halfTanH = Math.max(0.08, halfTanV * aspect);
 
   const offset = pos.clone().sub(target);
@@ -73,23 +96,45 @@ export function computeAdaptedCameraPose(
   }
   const dir = offset.clone().divideScalar(desktopDist);
 
-  // Target world-space horizontal spans to keep completely visible with clean margin
-  let fitWidth: number;
-  let maxDist: number;
   if (mode === 'bookOpen') {
-    // Open hardcover diary spread (~0.305m wide) + comfortable breathing margin
-    fitWidth = 0.34;
-    maxDist = 0.95;
-  } else if (mode === 'works') {
-    // 16:9 desk monitor screen (~0.592m wide) + bezel/frame margin
-    fitWidth = 0.635;
-    maxDist = 1.45;
-  } else {
-    // Default tabletop + closed diary + cozy bedroom surroundings
-    fitWidth = 0.78;
-    maxDist = 1.55;
+    // Shift camera & target directly over the single LEFT page of the open hardcover book
+    target.x += MOBILE_BOOK_LEFT_PAGE_OFFSET_X;
+    target.z += MOBILE_BOOK_LEFT_PAGE_OFFSET_Z;
+
+    // Single left page is ~0.159m wide x 0.198m tall; frame snugly with clean margin
+    const fitWidth = 0.178;
+    const fitHeight = 0.248;
+    const requiredDistH = fitWidth / (2 * halfTanH);
+    const requiredDistV = fitHeight / (2 * halfTanV);
+    const adaptedDist = THREE.MathUtils.clamp(
+      Math.max(requiredDistH, requiredDistV),
+      0.20,
+      0.56,
+    );
+
+    pos.copy(target).addScaledVector(dir, adaptedDist);
+    return { pos, target };
   }
 
+  if (mode === 'works') {
+    // Zoom closely onto the 2x3 app icons cluster (~0.127m wide x 0.185m tall) on the monitor
+    const fitWidth = 0.215;
+    const fitHeight = 0.285;
+    const requiredDistH = fitWidth / (2 * halfTanH);
+    const requiredDistV = fitHeight / (2 * halfTanV);
+    const adaptedDist = THREE.MathUtils.clamp(
+      Math.max(requiredDistH, requiredDistV),
+      0.22,
+      0.64,
+    );
+
+    pos.copy(target).addScaledVector(dir, adaptedDist);
+    return { pos, target };
+  }
+
+  // Default tabletop + closed diary + cozy bedroom surroundings
+  const fitWidth = 0.78;
+  const maxDist = 1.55;
   const requiredDist = fitWidth / (2 * halfTanH);
   const adaptedDist = THREE.MathUtils.clamp(
     Math.max(desktopDist, requiredDist),
