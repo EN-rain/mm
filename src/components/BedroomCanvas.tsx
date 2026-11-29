@@ -5,6 +5,7 @@ import type {
   BedroomSceneHandle,
   CertificatePreviewItem,
   DesktopSyncedState,
+  MonitorPowerState,
   MonitorViewportRect,
   PerfMetrics,
   SceneCallbacks,
@@ -19,6 +20,7 @@ interface BedroomCanvasProps {
   onExploreModeChange: (isActive: boolean) => void;
   onPointerLockChange: (isLocked: boolean) => void;
   onMonitorViewportChange: (rect: MonitorViewportRect | null) => void;
+  onMonitorPowerChange?: (state: MonitorPowerState, bootStartedAtMs: number | null) => void;
   onOpenDesktopApp: (appId: DesktopAppId) => void;
   onSectionChange: (section: 'about' | 'works' | null) => void;
   onSelectCertificate: (cert: CertificatePreviewItem, allCerts: CertificatePreviewItem[]) => void;
@@ -39,6 +41,7 @@ export const BedroomCanvas = forwardRef<BedroomSceneHandle, BedroomCanvasProps>(
       onExploreModeChange: props.onExploreModeChange,
       onPointerLockChange: props.onPointerLockChange,
       onMonitorViewportChange: props.onMonitorViewportChange,
+      onMonitorPowerChange: props.onMonitorPowerChange,
       onOpenDesktopApp: props.onOpenDesktopApp,
       onSectionChange: props.onSectionChange,
       onSelectCertificate: props.onSelectCertificate,
@@ -53,6 +56,7 @@ export const BedroomCanvas = forwardRef<BedroomSceneHandle, BedroomCanvasProps>(
       onExploreModeChange: props.onExploreModeChange,
       onPointerLockChange: props.onPointerLockChange,
       onMonitorViewportChange: props.onMonitorViewportChange,
+      onMonitorPowerChange: props.onMonitorPowerChange,
       onOpenDesktopApp: props.onOpenDesktopApp,
       onSectionChange: props.onSectionChange,
       onSelectCertificate: props.onSelectCertificate,
@@ -73,6 +77,8 @@ export const BedroomCanvas = forwardRef<BedroomSceneHandle, BedroomCanvasProps>(
           onExploreModeChange: (isActive) => callbacksRef.current.onExploreModeChange(isActive),
           onPointerLockChange: (isLocked) => callbacksRef.current.onPointerLockChange(isLocked),
           onMonitorViewportChange: (rect) => callbacksRef.current.onMonitorViewportChange(rect),
+          onMonitorPowerChange: (state, bootStartedAtMs) =>
+            callbacksRef.current.onMonitorPowerChange?.(state, bootStartedAtMs),
           onOpenDesktopApp: (appId) => callbacksRef.current.onOpenDesktopApp(appId),
           onSectionChange: (sec) => callbacksRef.current.onSectionChange(sec),
           onSelectCertificate: (cert, allCerts) =>

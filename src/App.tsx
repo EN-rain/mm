@@ -4,11 +4,13 @@ import { LoaderOverlay } from './components/LoaderOverlay';
 import { HudNav } from './components/HudNav';
 import { ExploreCrosshair } from './components/ExploreCrosshair';
 import { PerfHud } from './components/PerfHud';
+import { VisitorCounterHud } from './components/VisitorCounterHud';
 import { useIsMobileViewport } from './hooks/useIsMobileViewport';
 import { isLandscapeGameApp, type DesktopAppId } from './components/desktop/types';
 
 const loadDesktopMonitorOverlay = () => import('./components/DesktopMonitorOverlay');
 const loadMobileProjectPage = () => import('./components/MobileProjectPage');
+const loadMobileExploreJoystick = () => import('./components/MobileExploreJoystick');
 const DesktopMonitorOverlay = lazy(() =>
   loadDesktopMonitorOverlay().then((m) => ({ default: m.DesktopMonitorOverlay })),
 );
@@ -24,7 +26,7 @@ const CertificateLightboxModal = lazy(() =>
   })),
 );
 const MobileExploreJoystick = lazy(() =>
-  import('./components/MobileExploreJoystick').then((m) => ({
+  loadMobileExploreJoystick().then((m) => ({
     default: m.MobileExploreJoystick,
   })),
 );
@@ -33,6 +35,7 @@ import type {
   BedroomSceneHandle,
   CertificatePreviewItem,
   DesktopSyncedState,
+  MonitorPowerState,
   MonitorViewportRect,
   NavSection,
   PerfMetrics,
@@ -57,6 +60,8 @@ export function App() {
   } | null>(null);
 
   const [monitorRect, setMonitorRect] = useState<MonitorViewportRect | null>(null);
+  const [pcPowerState, setPcPowerState] = useState<MonitorPowerState>('off');
+  const [pcBootStartedAt, setPcBootStartedAt] = useState<number | null>(null);
   const [activeDesktopApp, setActiveDesktopApp] = useState<DesktopAppId | null>(null);
   const [hasEnteredWorks, setHasEnteredWorks] = useState(false);
   const [hasOpenedMobileProject, setHasOpenedMobileProject] = useState(false);
@@ -66,12 +71,16 @@ export function App() {
     frameMs: 16.7,
   });
 
-  // Idle-prefetch Works overlay chunk after the 3D scene finishes loading
+  // Idle-prefetch Works overlay and Explore joystick chunks after the 3D scene finishes loading
   useEffect(() => {
     if (!isLoaded) return;
     const prefetch = () => {
-      if (isMobile) void loadMobileProjectPage();
-      else void loadDesktopMonitorOverlay();
+      if (isMobile) {
+        void loadMobileProjectPage();
+        void loadMobileExploreJoystick();
+      } else {
+        void loadDesktopMonitorOverlay();
+      }
     };
     const w = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
@@ -135,6 +144,14 @@ export function App() {
   const handleMonitorViewportChange = useCallback((rect: MonitorViewportRect | null) => {
     setMonitorRect(rect);
   }, []);
+
+  const handleMonitorPowerChange = useCallback(
+    (state: MonitorPowerState, bootStartedAtMs: number | null) => {
+      setPcPowerState(state);
+      setPcBootStartedAt(bootStartedAtMs);
+    },
+    [],
+  );
 
   const handleSectionChange = useCallback((section: 'about' | 'works' | null) => {
     setActiveSection(section);
@@ -237,8 +254,11 @@ export function App() {
         return;
       }
 
-      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase() || '';
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName?.toLowerCase() || '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || targetEl?.isContentEditable) {
+        return;
+      }
 
       if (e.key === 'Escape') {
         if (certPreview !== null) {
@@ -258,7 +278,26 @@ export function App() {
           scene?.resetCamera();
           setActiveSection(null);
         }
-      } else if (e.key === 'r' || e.key === 'R') {
+        return;
+      }
+
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const isTypingInTypeDuel =
+        activeDesktopApp === 'typeduel' &&
+        activeSection === 'works' &&
+        document.querySelector('[data-app-view="demo"]') !== null;
+      if (isTypingInTypeDuel) return;
+
+      if (e.key === 'm' || e.key === 'M') {
+        if (!e.repeat) {
+          e.preventDefault();
+          bedroomAudio.toggleMute();
+        }
+        return;
+      }
+
+      if (e.key === 'r' || e.key === 'R') {
         const scene = sceneRef.current;
         if (scene && !scene.isExploreMode()) {
           setCertPreview(null);
@@ -326,6 +365,7 @@ export function App() {
         onExploreModeChange={handleExploreModeChange}
         onPointerLockChange={handlePointerLockChange}
         onMonitorViewportChange={handleMonitorViewportChange}
+        onMonitorPowerChange={handleMonitorPowerChange}
         onOpenDesktopApp={handleOpenDesktopApp}
         onSectionChange={handleSectionChange}
         onSelectCertificate={handleSelectCertificate}
@@ -338,6 +378,8 @@ export function App() {
             rect={monitorRect}
             activeAppId={activeDesktopApp}
             isMobile={isMobile}
+            pcPowerState={pcPowerState}
+            pcBootStartedAt={pcBootStartedAt}
             visible={monitorRect !== null && !isPhoneOpen && !isExploreActive && !showMobileProjectPage}
             onSelectApp={setActiveDesktopApp}
             onSyncDesktopState={handleSyncDesktopState}
@@ -368,6 +410,10 @@ export function App() {
         hideMobileUtilities={showMobileProjectPage}
         onSelect={handleSelectNav}
         onHome={handleHome}
+      />
+
+      <VisitorCounterHud
+        visible={isLoaded && !showMobileProjectPage && !(isMobile && isExploreActive && !isPhoneOpen)}
       />
 
       <PerfHud metrics={perfMetrics} visible={isLoaded && !showMobileProjectPage} />

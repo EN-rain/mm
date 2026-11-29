@@ -1,5 +1,10 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react';
-import type { DesktopIconPos, DesktopSyncedState, MonitorViewportRect } from '../types/scene';
+import type {
+  DesktopIconPos,
+  DesktopSyncedState,
+  MonitorPowerState,
+  MonitorViewportRect,
+} from '../types/scene';
 import {
   clampIconPosition,
   clampWindowPosition,
@@ -10,6 +15,7 @@ import {
   DESKTOP_WALLPAPER_URL,
   DESKTOP_WORKAREA_H,
   formatDesktopClock,
+  MONITOR_BOOT_DURATION_MS,
   MONITOR_TASKBAR_H,
   MONITOR_VIRTUAL_H,
   MONITOR_VIRTUAL_W,
@@ -41,6 +47,8 @@ interface DesktopMonitorOverlayProps {
   activeAppId: DesktopAppId | null;
   visible: boolean;
   isMobile?: boolean;
+  pcPowerState?: MonitorPowerState;
+  pcBootStartedAt?: number | null;
   onSelectApp: (appId: DesktopAppId | null) => void;
   onSyncDesktopState?: (state: DesktopSyncedState) => void;
   onExitMonitor: () => void;
@@ -77,13 +85,13 @@ const AppIconGraphic = memo(function AppIconGraphic({
 });
 
 /**
- * Minimalistic pastel plum-rose layered silk wallpaper matching the bedroom palette,
- * with a deep dusty-plum fallback gradient and light left-edge scrim for icon legibility.
+ * Minimalistic twilight plum-lavender atmospheric wallpaper matching the bedroom palette,
+ * with a deep plum-indigo fallback gradient and subtle left-edge scrim for icon legibility.
  */
 const DesktopWallpaper = memo(function DesktopWallpaper() {
   return (
     <div
-      className="pointer-events-none absolute inset-x-0 top-0 overflow-hidden bg-gradient-to-br from-[#38273e] via-[#7c5674] to-[#cfa3b6]"
+      className="pointer-events-none absolute inset-x-0 top-0 overflow-hidden bg-gradient-to-br from-[#1d172e] via-[#41355e] to-[#7d5472]"
       style={{ height: `${DESKTOP_WORKAREA_H}px` }}
     >
       <img
@@ -96,7 +104,7 @@ const DesktopWallpaper = memo(function DesktopWallpaper() {
       />
       <div
         aria-hidden="true"
-        className="absolute inset-0 bg-gradient-to-r from-[#231729]/25 via-transparent to-transparent"
+        className="absolute inset-0 bg-gradient-to-r from-[#120d1c]/28 via-transparent to-transparent"
       />
     </div>
   );
@@ -107,6 +115,8 @@ export function DesktopMonitorOverlay({
   activeAppId,
   visible,
   isMobile = false,
+  pcPowerState = 'on',
+  pcBootStartedAt = null,
   onSelectApp,
   onSyncDesktopState,
 }: DesktopMonitorOverlayProps) {
@@ -118,6 +128,13 @@ export function DesktopMonitorOverlay({
   const [minimized, setMinimized] = useState(false);
   const [isEntered, setIsEntered] = useState(false);
   const [clockText, setClockText] = useState('');
+  const [bootProgress, setBootProgress] = useState(() => {
+    if (pcPowerState === 'on') return 1;
+    if (pcPowerState === 'booting' && pcBootStartedAt !== null) {
+      return Math.min(1, Math.max(0, (performance.now() - pcBootStartedAt) / MONITOR_BOOT_DURATION_MS));
+    }
+    return 0;
+  });
   const [taskbarMenu, setTaskbarMenu] = useState<{
     appId: DesktopAppId;
     left: number;
@@ -207,6 +224,31 @@ export function DesktopMonitorOverlay({
     }
   }, [activeAppId]);
 
+  // Synchronize HTML boot curtain progress with 3D monitorOS boot timestamp
+  useEffect(() => {
+    if (pcPowerState === 'on') {
+      setBootProgress(1);
+      return;
+    }
+    if (pcPowerState === 'off' || pcBootStartedAt === null) {
+      setBootProgress(0);
+      return;
+    }
+    let rafId = 0;
+    const step = () => {
+      const p = Math.min(
+        1,
+        Math.max(0, (performance.now() - pcBootStartedAt) / MONITOR_BOOT_DURATION_MS),
+      );
+      setBootProgress(p);
+      if (p < 1) {
+        rafId = requestAnimationFrame(step);
+      }
+    };
+    step();
+    return () => cancelAnimationFrame(rafId);
+  }, [pcPowerState, pcBootStartedAt]);
+
   const activeApp = activeAppId
     ? (DESKTOP_APPS.find((app) => app.id === activeAppId) ?? null)
     : null;
@@ -280,6 +322,31 @@ export function DesktopMonitorOverlay({
       onSelectApp(appId);
     }
   };
+
+  const isBootingOrOff = pcPowerState !== 'on';
+  const bootFadeAlpha =
+    pcPowerState === 'off'
+      ? 1
+      : pcPowerState === 'booting'
+        ? bootProgress < 0.86
+          ? 1
+          : Math.max(0, 1 - (bootProgress - 0.86) / 0.14)
+        : 0;
+  const bootSpinnerDots = [0, 1, 2, 3, 4].map((i) => {
+    const raw = bootProgress * 2.25 - i * 0.085;
+    if (raw < 0) return null;
+    const frac = raw - Math.floor(raw);
+    const eased =
+      frac < 0.5 ? 4 * frac * frac * frac : 1 - Math.pow(-2 * frac + 2, 3) / 2;
+    const angle = -Math.PI * 0.5 + (0.28 * frac + 0.72 * eased) * Math.PI * 2;
+    return {
+      x: Math.cos(angle) * 14,
+      y: Math.sin(angle) * 14,
+      opacity: 0.95 - i * 0.12,
+    };
+  });
+  const showWelcomeText = bootProgress >= 0.72;
+  const welcomeAlpha = showWelcomeText ? Math.min(1, (bootProgress - 0.72) / 0.14) : 0;
 
   const isOverlayInteractive =
     visible && rect !== null && rect.width >= 120 && rect.height >= 80;
@@ -774,10 +841,10 @@ export function DesktopMonitorOverlay({
                       setTaskbarMenu({ appId: app.id, left });
                     }}
                     title={app.name}
-                    className={`relative flex h-8 w-[132px] cursor-pointer items-center gap-[8px] rounded-[7px] px-[10px] transition-all duration-150 ${
+                    className={`relative flex h-8 w-[132px] cursor-pointer items-center gap-[8px] rounded-[6px] px-[10px] transition-colors duration-150 ${
                       isFocused
-                        ? 'border border-sky-400/50 bg-white/14 text-white shadow-sm'
-                        : 'border border-white/10 bg-white/[0.06] text-zinc-300 hover:bg-white/10 hover:text-white'
+                        ? 'text-white hover:bg-white/[0.06]'
+                        : 'text-zinc-300 hover:bg-white/[0.06] hover:text-white'
                     }`}
                   >
                     <AppIconGraphic app={app} size="xs" />
@@ -800,6 +867,53 @@ export function DesktopMonitorOverlay({
             <span>{clockText}</span>
           </div>
         </div>
+
+        {/* 5. Standard OS Boot Curtain (blocks icon/window interaction until boot finishes) */}
+        {isBootingOrOff && (
+          <div
+            aria-label="System booting"
+            style={{ opacity: bootFadeAlpha }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerUp={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#05070b] select-none"
+          >
+            {pcPowerState === 'booting' && (
+              <div className="relative -mt-4 flex flex-col items-center">
+                {/* Clean 4-pane system emblem */}
+                <div className="grid grid-cols-2 gap-[3px]">
+                  <span className="h-[15px] w-[15px] rounded-[1.5px] bg-[#38bdf8]" />
+                  <span className="h-[15px] w-[15px] rounded-[1.5px] bg-[#38bdf8]" />
+                  <span className="h-[15px] w-[15px] rounded-[1.5px] bg-[#38bdf8]" />
+                  <span className="h-[15px] w-[15px] rounded-[1.5px] bg-[#38bdf8]" />
+                </div>
+
+                {/* Windows/Linux-style orbiting dots loader */}
+                <div className="relative mt-[32px] h-[34px] w-[34px]">
+                  {bootSpinnerDots.map((dot, idx) =>
+                    dot ? (
+                      <span
+                        key={idx}
+                        style={{
+                          transform: `translate(${dot.x}px, ${dot.y}px)`,
+                          opacity: dot.opacity,
+                        }}
+                        className="absolute top-1/2 left-1/2 -mt-[2.4px] -ml-[2.4px] h-[4.8px] w-[4.8px] rounded-full bg-zinc-100"
+                      />
+                    ) : null,
+                  )}
+                </div>
+
+                <div
+                  style={{ opacity: welcomeAlpha }}
+                  className="mt-4 h-4 text-[12px] font-medium text-zinc-400"
+                >
+                  {showWelcomeText ? 'Welcome' : ''}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

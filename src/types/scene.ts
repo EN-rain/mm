@@ -3,6 +3,8 @@ import type { DesktopAppId } from '../components/desktop/types';
 
 export type NavSection = 'about' | 'works' | 'contacts' | 'explore';
 
+export type MonitorPowerState = 'off' | 'booting' | 'on';
+
 export interface MonitorViewportRect {
   left: number;
   top: number;
@@ -31,6 +33,7 @@ export interface SceneCallbacks {
   onExploreModeChange: (isActive: boolean) => void;
   onPointerLockChange: (isLocked: boolean) => void;
   onMonitorViewportChange: (rect: MonitorViewportRect | null) => void;
+  onMonitorPowerChange?: (state: MonitorPowerState, bootStartedAtMs: number | null) => void;
   onOpenDesktopApp: (appId: DesktopAppId) => void;
   onSectionChange: (section: 'about' | 'works' | null) => void;
   onSelectCertificate: (cert: CertificatePreviewItem, allCerts: CertificatePreviewItem[]) => void;

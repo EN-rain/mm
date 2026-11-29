@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { MeshNormalEntry } from '../types/scene';
 import { linearHex } from './colorUtils';
 
@@ -229,8 +230,14 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
   const totalCabH = legH + bodyH;
   const panelT = 0.022;
 
-  const legUpperGeo = track(new THREE.CylinderGeometry(0.017, 0.012, legH - 0.024, 12));
-  const legBrassGeo = track(new THREE.CylinderGeometry(0.012, 0.010, 0.026, 12));
+  const tempGeosToDispose: THREE.BufferGeometry[] = [];
+  const trackTempGeo = <T extends THREE.BufferGeometry>(geo: T): T => {
+    tempGeosToDispose.push(geo);
+    return geo;
+  };
+
+  const legUpperGeo = trackTempGeo(new THREE.CylinderGeometry(0.017, 0.012, legH - 0.024, 12));
+  const legBrassGeo = trackTempGeo(new THREE.CylinderGeometry(0.012, 0.010, 0.026, 12));
   const legOffsets: Array<[number, number, number, number]> = [
     [-cabD * 0.5 + 0.045, -cabW * 0.5 + 0.055, 0.06, -0.06],
     [cabD * 0.5 - 0.045, -cabW * 0.5 + 0.055, -0.06, -0.06],
@@ -245,12 +252,10 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
 
     const upper = new THREE.Mesh(legUpperGeo, birchMat);
     upper.position.y = 0.025 + (legH - 0.024) * 0.5;
-    registerMesh(upper);
     legPivot.add(upper);
 
     const ferrule = new THREE.Mesh(legBrassGeo, brassMat);
     ferrule.position.y = 0.013;
-    registerMesh(ferrule);
     legPivot.add(ferrule);
 
     cabinetGroup.add(legPivot);
@@ -266,12 +271,15 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
     pz: number,
     mat: THREE.Material,
     name: string,
+    vertexColorHex?: number,
   ) => {
-    const geo = track(new THREE.BoxGeometry(w, h, d));
+    const geo = trackTempGeo(new THREE.BoxGeometry(w, h, d));
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = name;
     mesh.position.set(px, py, pz);
-    registerMesh(mesh);
+    if (vertexColorHex !== undefined) {
+      mesh.userData.vertexColorHex = vertexColorHex;
+    }
     parent.add(mesh);
     return mesh;
   };
@@ -349,29 +357,28 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
     'cab_right_door',
   );
 
-  const knobGeo = track(new THREE.CylinderGeometry(0.009, 0.009, 0.014, 12));
+  const knobGeo = trackTempGeo(new THREE.CylinderGeometry(0.009, 0.009, 0.014, 12));
   knobGeo.rotateZ(Math.PI / 2);
   const knobMesh = new THREE.Mesh(knobGeo, brassMat);
   knobMesh.position.set(-cabD * 0.5 - 0.004, legH + 0.21, rightMidZ - rightBayW * 0.34);
-  registerMesh(knobMesh);
   cabinetGroup.add(knobMesh);
 
-  // 18 Colorful standing 12" Vinyl Record Sleeves in the left bay
+  // 18 Colorful standing 12" Vinyl Record Sleeves in the left bay (batched via vertex colors)
   const sleevePalette = [
     0xf2b5c8, 0xc3c6ea, 0xf6dfc2, 0xb8decb, 0xd8bee8, 0xe8998d,
     0xa9c8e8, 0xf4ece4, 0xd9a7c7, 0xc8dab8, 0xf0c99a, 0xb4b8dc,
   ];
-  const sleeveMats = sleevePalette.map((hex) =>
-    track(
-      new THREE.MeshLambertMaterial({
-        color: linearHex(hex),
-        emissive: linearHex(0x28202c),
-        emissiveIntensity: 0.14,
-      }),
-    ),
+  const sleeveBatchMat = track(
+    new THREE.MeshLambertMaterial({
+      name: 'props_vinyl_sleeves',
+      color: 0xffffff,
+      vertexColors: true,
+      emissive: linearHex(0x28202c),
+      emissiveIntensity: 0.14,
+    }),
   );
-  const sleeveGeo = track(new THREE.BoxGeometry(0.31, 0.315, 0.0075));
-  const spineGeo = track(new THREE.BoxGeometry(0.004, 0.313, 0.0078));
+  const sleeveGeo = trackTempGeo(new THREE.BoxGeometry(0.31, 0.315, 0.0075));
+  const spineGeo = trackTempGeo(new THREE.BoxGeometry(0.004, 0.313, 0.0078));
   const spineMat = track(
     new THREE.MeshLambertMaterial({
       color: linearHex(0xf8f4f0),
@@ -380,10 +387,9 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
     }),
   );
 
-  const rodGeo = track(new THREE.CylinderGeometry(0.004, 0.004, 0.33, 8));
+  const rodGeo = trackTempGeo(new THREE.CylinderGeometry(0.004, 0.004, 0.33, 8));
   const rodMesh = new THREE.Mesh(rodGeo, chromeMat);
   rodMesh.position.set(0.0, legH + panelT + 0.165, -0.09);
-  registerMesh(rodMesh);
   cabinetGroup.add(rodMesh);
 
   for (let i = 0; i < 18; i++) {
@@ -393,13 +399,12 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
     sleeveHolder.position.set(0.008 + ((i * 7) % 5) * 0.004, legH + panelT + 0.158, zPos);
     sleeveHolder.rotation.x = lean;
 
-    const sleeve = new THREE.Mesh(sleeveGeo, sleeveMats[i % sleeveMats.length]);
-    registerMesh(sleeve);
+    const sleeve = new THREE.Mesh(sleeveGeo, sleeveBatchMat);
+    sleeve.userData.vertexColorHex = sleevePalette[i % sleevePalette.length];
     sleeveHolder.add(sleeve);
 
     const spine = new THREE.Mesh(spineGeo, spineMat);
     spine.position.x = -0.155;
-    registerMesh(spine);
     sleeveHolder.add(spine);
 
     cabinetGroup.add(sleeveHolder);
@@ -408,17 +413,19 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
   // Open upper-right cubby props: stacked hardcover books + mini ceramic succulent planter
   const cubbyFloorY = legH + 0.279;
   const bookColors = [0xd6b4e0, 0x9eb8de, 0xf2c6b6];
+  const bookBatchMat = track(
+    new THREE.MeshLambertMaterial({
+      name: 'props_cubby_books',
+      color: 0xffffff,
+      vertexColors: true,
+      emissive: linearHex(0x2c2233),
+      emissiveIntensity: 0.15,
+    }),
+  );
   for (let b = 0; b < 3; b++) {
     const bw = 0.20 - b * 0.015;
     const bd = 0.15 - b * 0.008;
     const bh = 0.026;
-    const bMat = track(
-      new THREE.MeshLambertMaterial({
-        color: linearHex(bookColors[b]),
-        emissive: linearHex(0x2c2233),
-        emissiveIntensity: 0.15,
-      }),
-    );
     addBox(
       cabinetGroup,
       bd,
@@ -427,15 +434,15 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
       -0.01,
       cubbyFloorY + bh * 0.5 + b * bh,
       rightMidZ - 0.045,
-      bMat,
+      bookBatchMat,
       `cab_book_${b}`,
+      bookColors[b],
     );
   }
 
-  const potGeo = track(new THREE.CylinderGeometry(0.042, 0.032, 0.068, 14));
+  const potGeo = trackTempGeo(new THREE.CylinderGeometry(0.042, 0.032, 0.068, 14));
   const potMesh = new THREE.Mesh(potGeo, creamCabinetMat);
   potMesh.position.set(-0.02, cubbyFloorY + 0.034, rightMidZ + 0.105);
-  registerMesh(potMesh);
   cabinetGroup.add(potMesh);
 
   const leafMat = track(
@@ -446,7 +453,7 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
       side: THREE.DoubleSide,
     }),
   );
-  const leafGeo = track(new THREE.ConeGeometry(0.018, 0.055, 6));
+  const leafGeo = trackTempGeo(new THREE.ConeGeometry(0.018, 0.055, 6));
   for (let l = 0; l < 6; l++) {
     const ang = (l / 6) * Math.PI * 2;
     const leaf = new THREE.Mesh(leafGeo, leafMat);
@@ -457,7 +464,7 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
     );
     leaf.rotation.z = -Math.cos(ang) * 0.55;
     leaf.rotation.x = Math.sin(ang) * 0.55;
-    registerMesh(leaf, { doubleSided: true });
+    leaf.userData.doubleSided = true;
     cabinetGroup.add(leaf);
   }
 
@@ -473,8 +480,8 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
   const benchD = 0.32;
   const frameH = 0.37;
 
-  const bLegGeo = track(new THREE.BoxGeometry(0.034, frameH - 0.016, 0.034));
-  const bTipGeo = track(new THREE.BoxGeometry(0.036, 0.018, 0.036));
+  const bLegGeo = trackTempGeo(new THREE.BoxGeometry(0.034, frameH - 0.016, 0.034));
+  const bTipGeo = trackTempGeo(new THREE.BoxGeometry(0.036, 0.018, 0.036));
   const bxOff = benchW * 0.5 - 0.034;
   const bzOff = benchD * 0.5 - 0.034;
   for (const [lx, lz] of [
@@ -485,12 +492,10 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
   ]) {
     const leg = new THREE.Mesh(bLegGeo, birchMat);
     leg.position.set(lx, 0.018 + (frameH - 0.016) * 0.5, lz);
-    registerMesh(leg);
     benchGroup.add(leg);
 
     const tip = new THREE.Mesh(bTipGeo, brassMat);
     tip.position.set(lx, 0.009, lz);
-    registerMesh(tip);
     benchGroup.add(tip);
   }
 
@@ -534,15 +539,91 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
   cushionGeo.rotateX(-Math.PI / 2);
   const cushionMesh = new THREE.Mesh(cushionGeo, cushionMat);
   cushionMesh.position.y = frameH + 0.010;
+  cushionMesh.userData.skipBatch = true;
   registerMesh(cushionMesh);
   benchGroup.add(cushionMesh);
 
-  const tuftGeo = track(new THREE.CylinderGeometry(0.011, 0.011, 0.006, 12));
+  const tuftGeo = trackTempGeo(new THREE.CylinderGeometry(0.011, 0.011, 0.006, 12));
   for (const tx of [-0.21, 0, 0.21]) {
-    const tuft = new THREE.Mesh(tuftGeo, sleeveMats[1]);
+    const tuft = new THREE.Mesh(tuftGeo, sleeveBatchMat);
     tuft.position.set(tx, frameH + 0.069, 0);
-    registerMesh(tuft);
+    tuft.userData.vertexColorHex = sleevePalette[1];
     benchGroup.add(tuft);
+  }
+
+  // Merge all static procedural cabinet & bench meshes by shared material into ~9 draw calls
+  group.updateMatrixWorld(true);
+  const groupInvMatrix = new THREE.Matrix4().copy(group.matrixWorld).invert();
+  const relMatrix = new THREE.Matrix4();
+
+  interface PropsMergeBucket {
+    material: THREE.Material;
+    doubleSided: boolean;
+    geos: THREE.BufferGeometry[];
+  }
+  const propsBuckets = new Map<THREE.Material, PropsMergeBucket>();
+  const batchedMeshes: THREE.Mesh[] = [];
+
+  for (const container of [cabinetGroup, benchGroup]) {
+    container.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (!m.isMesh || m.userData.skipBatch) return;
+      batchedMeshes.push(m);
+    });
+  }
+
+  for (let i = 0; i < batchedMeshes.length; i++) {
+    const m = batchedMeshes[i];
+    const mat = m.material as THREE.Material;
+    const baked = m.geometry.clone();
+    relMatrix.multiplyMatrices(groupInvMatrix, m.matrixWorld);
+    baked.applyMatrix4(relMatrix);
+
+    const vHex = m.userData.vertexColorHex as number | undefined;
+    if (vHex !== undefined) {
+      const col = linearHex(vHex);
+      const posAttr = baked.getAttribute('position');
+      const colors = new Float32Array(posAttr.count * 3);
+      for (let v = 0; v < posAttr.count; v++) {
+        colors[v * 3] = col.r;
+        colors[v * 3 + 1] = col.g;
+        colors[v * 3 + 2] = col.b;
+      }
+      baked.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    }
+
+    let bucket = propsBuckets.get(mat);
+    if (!bucket) {
+      bucket = {
+        material: mat,
+        doubleSided: Boolean(m.userData.doubleSided),
+        geos: [],
+      };
+      propsBuckets.set(mat, bucket);
+    }
+    bucket.geos.push(baked);
+    m.parent?.remove(m);
+  }
+
+  // Remove now-empty helper pivots under cabinetGroup
+  cabinetGroup.clear();
+  group.remove(cabinetGroup);
+
+  for (const bucket of propsBuckets.values()) {
+    const mergedGeo = mergeGeometries(bucket.geos, false);
+    for (let i = 0; i < bucket.geos.length; i++) {
+      bucket.geos[i].dispose();
+    }
+    if (!mergedGeo) continue;
+    track(mergedGeo);
+    const mergedMesh = new THREE.Mesh(mergedGeo, bucket.material);
+    mergedMesh.name = `corner_props_${bucket.material.name || 'batch'}`;
+    registerMesh(mergedMesh, { doubleSided: bucket.doubleSided });
+    group.add(mergedMesh);
+  }
+
+  for (let i = 0; i < tempGeosToDispose.length; i++) {
+    tempGeosToDispose[i].dispose();
   }
 
   // Freeze static wooden cabinet and bench frames immediately

@@ -83,7 +83,7 @@ export function createPianoRig(opts: PianoRigOptions): PianoRigController {
         });
 
         m.material = Array.isArray(m.material) ? nextMats : nextMats[0];
-        m.castShadow = true;
+        m.castShadow = false;
         m.receiveShadow = true;
         disposables.push(m.geometry);
       });

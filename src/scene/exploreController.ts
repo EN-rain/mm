@@ -4,6 +4,7 @@ import { linearHex } from './colorUtils';
 
 export interface ExploreController {
   isActive: () => boolean;
+  preload: () => void;
   setActive: (
     enable: boolean,
     skipReturnFly: boolean,
@@ -28,6 +29,7 @@ interface ExploreControllerOptions {
   spawnYaw: number;
   maxAniso: number;
   getPhoneProgress: () => number;
+  onAvatarReady?: (avatarGroup: THREE.Group) => void;
   onPointerLockChange: (isLocked: boolean) => void;
 }
 
@@ -38,12 +40,12 @@ type ExploreObstacle =
 interface ExploreEnterFly {
   fromPos: THREE.Vector3;
   toPos: THREE.Vector3;
-  fromYaw: number;
+  fromQuat: THREE.Quaternion;
+  toQuat: THREE.Quaternion;
   toYaw: number;
-  fromPitch: number;
-  toPitch: number;
   t: number;
   dur: number;
+  skipFirstStep: boolean;
 }
 
 type MitaAnimKey = 'idle' | 'walk' | 'strafeL' | 'strafeR';
@@ -61,6 +63,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     spawnYaw,
     maxAniso,
     getPhoneProgress,
+    onAvatarReady,
     onPointerLockChange,
   } = opts;
 
@@ -711,7 +714,11 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     chain.bones[1].quaternion.copy(_qTmp).multiply(chain.restQs[1]);
     _qTmp.setFromAxisAngle(chain.localHingeAxes[2], flare * w2 + hemFlutter * 0.65);
     chain.bones[2].quaternion.copy(_qTmp).multiply(chain.restQs[2]);
-    chain.bones[0].updateMatrixWorld(true);
+    // Linear 4-bone chain update (O(4) vs recursive updateMatrixWorld(true))
+    updateBoneMatrixFast(chain.bones[0]);
+    updateBoneMatrixFast(chain.bones[1]);
+    updateBoneMatrixFast(chain.bones[2]);
+    updateBoneMatrixFast(chain.bones[3]);
   }
 
   // Exact leg-local anatomical elliptical thigh capsule signed clearance (negative = inside thigh)
@@ -1512,6 +1519,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         initHeadAndSkirtRigs(bRoot);
         mitaRoot = bRoot;
         mitaBodyGroup.add(bRoot);
+        onAvatarReady?.(mitaBodyGroup);
       },
       undefined,
       (err) => {
@@ -1633,6 +1641,9 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     isActive() {
       return exploreActive;
     },
+    preload() {
+      ensureAvatarLoaded();
+    },
     setVirtualMove(right: number, forward: number) {
       virtualMoveRight = Math.max(-1, Math.min(1, Number.isFinite(right) ? right : 0));
       virtualMoveFwd = Math.max(-1, Math.min(1, Number.isFinite(forward) ? forward : 0));
@@ -1644,10 +1655,16 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
       if (exploreActive) {
         ensureAvatarLoaded();
         const curPos = camera.position.clone();
-        const curEuler = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ');
-        const startYaw = curEuler.y;
-        const startPitch = curEuler.x;
-        const targetPitch = Math.max(-0.32, Math.min(0.22, startPitch));
+        const fromQuat = camera.quaternion.clone();
+        // Extract horizontal yaw safely from the view forward direction (never flips near nadir like Euler YXZ in bookOpen)
+        _lookDir.set(0, 0, -1).applyQuaternion(fromQuat);
+        const horizLen = Math.hypot(_lookDir.x, _lookDir.z);
+        const startYaw = horizLen > 0.08 ? Math.atan2(-_lookDir.x, -_lookDir.z) : spawnYaw;
+        const startPitch = Math.asin(Math.max(-1, Math.min(1, _lookDir.y)));
+        const targetPitch = Math.max(-0.28, Math.min(0.18, startPitch));
+        const toQuat = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(targetPitch, startYaw, 0, 'YXZ'),
+        );
         const standXZ = pushOutOfObstacles(curPos.x, curPos.z);
 
         explorePos.set(standXZ.x, EYE_HEIGHT, standXZ.z);
@@ -1671,12 +1688,12 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         exploreEnterFly = {
           fromPos: curPos,
           toPos: explorePos.clone(),
-          fromYaw: startYaw,
+          fromQuat,
+          toQuat,
           toYaw: startYaw,
-          fromPitch: startPitch,
-          toPitch: targetPitch,
           t: 0.0,
           dur: 0.72,
+          skipFirstStep: true,
         };
         domElement.style.cursor = 'grab';
       } else {
@@ -1709,20 +1726,22 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         if (mitaBodyGroup.visible) mitaBodyGroup.visible = false;
         return;
       }
-      const step = Math.min(dt || 0.016, 0.05);
+      const step = Math.min(dt || 0.016, 0.035);
 
       if (exploreEnterFly) {
-        exploreEnterFly.t += step / exploreEnterFly.dur;
+        if (exploreEnterFly.skipFirstStep) {
+          exploreEnterFly.skipFirstStep = false;
+        } else {
+          exploreEnterFly.t += step / exploreEnterFly.dur;
+        }
         const k = Math.min(1.0, exploreEnterFly.t);
         const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
         camera.position.lerpVectors(exploreEnterFly.fromPos, exploreEnterFly.toPos, e);
-        const pNow =
-          exploreEnterFly.fromPitch + (exploreEnterFly.toPitch - exploreEnterFly.fromPitch) * e;
-        _exploreEuler.set(pNow, exploreEnterFly.toYaw, 0, 'YXZ');
-        camera.quaternion.setFromEuler(_exploreEuler);
+        camera.quaternion.slerpQuaternions(exploreEnterFly.fromQuat, exploreEnterFly.toQuat, e);
 
-        mitaBodyGroup.visible = k > 0.45;
-        if (mitaBodyGroup.visible) {
+        const bodyVisible = k > 0.45 && mitaRoot !== null;
+        mitaBodyGroup.visible = bodyVisible;
+        if (bodyVisible) {
           const sinY = Math.sin(exploreEnterFly.toYaw);
           const cosY = Math.cos(exploreEnterFly.toYaw);
           mitaBodyGroup.position.set(
@@ -1731,18 +1750,16 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
             explorePos.z + cosY * BODY_BACK_OFFSET,
           );
           mitaBodyGroup.rotation.y = exploreEnterFly.toYaw + Math.PI;
-        }
-        if (headRig?.chest && headRig.hasSavedChestQ) {
-          headRig.chest.quaternion.copy(headRig.savedChestQ);
-        }
-        updateRaidenLocomotion(step, 0, 0, 1, 0, 0);
-        if (mitaBodyGroup.visible) {
+          if (headRig?.chest && headRig.hasSavedChestQ) {
+            headRig.chest.quaternion.copy(headRig.savedChestQ);
+          }
+          updateRaidenLocomotion(step, 0, 0, 1, 0, 0);
           mitaBodyGroup.updateMatrixWorld(true);
-          updateHeadRig(step, pNow, 0, 0, 0, 0);
+          updateHeadRig(step, explorePitch, 0, 0, 0, 0);
           updateRaidenBraidGravity(0, 0, 0);
           updateSkirtRig(step, 0, 0, 0, 0, 0);
+          updateBlink(step);
         }
-        updateBlink(step);
         if (k >= 1.0) exploreEnterFly = null;
         return;
       }

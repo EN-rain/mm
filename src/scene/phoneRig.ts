@@ -749,6 +749,8 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
     return -1;
   }
 
+  let lastPhoneClockSec = -1;
+
   return {
     setOpen(isOpen: boolean) {
       phoneTarget = isOpen ? 1.0 : 0.0;
@@ -818,11 +820,17 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
         -0.10 * (1.0 - e) + 0.015 * e,
       );
 
-      const now = new Date();
-      const minuteKey = `${now.getHours() % 12 || 12}:${String(now.getMinutes()).padStart(2, '0')}`;
       const toastVisible = Boolean(phoneToast && nowSec < phoneToastUntil);
-      if (minuteKey !== lastPhoneMinuteKey || toastVisible !== lastPhoneToastVisible) {
+      const wholeSec = Math.floor(nowSec);
+      if (toastVisible !== lastPhoneToastVisible) {
         drawPhoneScreen(nowSec);
+      } else if (wholeSec !== lastPhoneClockSec) {
+        lastPhoneClockSec = wholeSec;
+        const now = new Date();
+        const minuteKey = `${now.getHours() % 12 || 12}:${String(now.getMinutes()).padStart(2, '0')}`;
+        if (minuteKey !== lastPhoneMinuteKey) {
+          drawPhoneScreen(nowSec);
+        }
       }
     },
     handlePointerUp(clientX: number, clientY: number): boolean {

@@ -225,9 +225,8 @@ export function DesktopMusicWidget() {
 
       {/* Footer hairline: spatial speaker output & tracklist toggle */}
       <div className="mt-2.5 flex items-center justify-between border-t border-white/10 pt-2">
-        <div className="flex items-center gap-1.5 text-[10px] text-zinc-400">
+        <div className="flex items-center">
           <Speaker className="h-3 w-3 shrink-0 text-[#e29ab5]/90" aria-hidden="true" />
-          <span className="truncate">3D Desk Speaker</span>
         </div>
         <button
           type="button"

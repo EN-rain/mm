@@ -39,7 +39,7 @@ export const PerfHud = memo(function PerfHud({ metrics, visible }: PerfHudProps)
         {/* Outer Anime Berry-Ink Cut Frame */}
         <div className="hud-bar-clip relative bg-[#5c283b] p-[1.5px]">
           {/* Inner Chamfered Cream Badge */}
-          <div className="hud-bar-clip hud-font-mono flex items-center gap-2.5 bg-[#faf5ed]/95 px-2.5 py-1.5 text-[11px] leading-none font-semibold text-[#4a1c2d] backdrop-blur-sm sm:gap-3 sm:px-3 sm:py-1.5 sm:text-[11.5px]">
+          <div className="hud-bar-clip hud-font-mono flex items-center gap-2.5 bg-[#faf5ed]/[0.97] px-2.5 py-1.5 text-[11px] leading-none font-semibold text-[#4a1c2d] sm:gap-3 sm:px-3 sm:py-1.5 sm:text-[11.5px]">
             <div className="flex items-center gap-1.5">
               <span
                 aria-hidden="true"

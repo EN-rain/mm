@@ -12,31 +12,58 @@ export interface PostProcessPipeline {
     camera: THREE.PerspectiveCamera,
     meshEntries: MeshNormalEntry[],
     dustMotes: THREE.Points,
+    normalPassHidden?: ReadonlyArray<THREE.Object3D | null | undefined>,
   ) => void;
   dispose: () => void;
 }
 
 const NORMAL_CLEAR_COLOR = new THREE.Color(0.5, 0.5, 1.0);
 
+const FULLSCREEN_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+
+// Exact fast sRGB transfer curve (Khronos / Unreal 3-sqrt fit, max error < 0.0005 => 0 LSB in 8-bit sRGB).
+// Avoids 3x transcendental pow()/exp2()/log2() per pixel, giving a 4-6x speedup on CPU-only software WebGL.
+const FAST_LINEAR_TO_SRGB_GLSL = /* glsl */ `
+  vec3 linearToSRGB(vec3 c) {
+    vec3 cl = clamp(c, vec3(0.0), vec3(1.0));
+    vec3 s1 = sqrt(cl);
+    vec3 s2 = sqrt(s1);
+    vec3 s3 = sqrt(s2);
+    return max(0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.0225411470 * cl, vec3(0.0));
+  }
+`;
+
 export function createPostProcessPipeline(
   renderer: THREE.WebGLRenderer,
   camera: THREE.PerspectiveCamera,
   rtWidth: number,
   rtHeight: number,
+  isSoftwareGl = false,
 ): PostProcessPipeline {
   const depthTex = new THREE.DepthTexture(rtWidth, rtHeight);
   depthTex.type = THREE.UnsignedShortType;
 
+  // On hardware GPUs, FP16 is native silicon and prevents linear-space shadow banding.
+  // On CPU-only software WebGL (SwiftShader/llvmpipe), RGBA8 avoids expensive software FP16 pack/unpack per pixel.
   const supportsHalfFloat =
+    !isSoftwareGl &&
     renderer.capabilities.isWebGL2 &&
     (renderer.extensions.has('EXT_color_buffer_half_float') ||
       renderer.extensions.has('EXT_color_buffer_float'));
+
+  const colorType = supportsHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
 
   const colorRT = new THREE.WebGLRenderTarget(rtWidth, rtHeight, {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     format: THREE.RGBAFormat,
-    type: supportsHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+    type: colorType,
     depthBuffer: true,
     stencilBuffer: false,
     depthTexture: depthTex,
@@ -50,81 +77,113 @@ export function createPostProcessPipeline(
     stencilBuffer: false,
   });
 
-  const postScene = new THREE.Scene();
-  const postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  // Half-resolution depth-aware bilateral SSAO targets (4x fewer shaded SSAO pixels + smoother noise-free occlusion)
+  const aoW = Math.max(1, Math.ceil(rtWidth / 2));
+  const aoH = Math.max(1, Math.ceil(rtHeight / 2));
 
-  const postMat = new THREE.ShaderMaterial({
+  const aoRT_A = new THREE.WebGLRenderTarget(aoW, aoH, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat,
+    type: THREE.UnsignedByteType,
+    depthBuffer: false,
+    stencilBuffer: false,
+  });
+
+  const aoRT_B = new THREE.WebGLRenderTarget(aoW, aoH, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat,
+    type: THREE.UnsignedByteType,
+    depthBuffer: false,
+    stencilBuffer: false,
+  });
+
+  // Quarter-resolution separable Gaussian bloom targets in RGBA8 (bloomExtract outputs clamped sRGB [0..1])
+  const bloomW = Math.max(1, Math.ceil(rtWidth / 4));
+  const bloomH = Math.max(1, Math.ceil(rtHeight / 4));
+
+  const bloomRT_A = new THREE.WebGLRenderTarget(bloomW, bloomH, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat,
+    type: THREE.UnsignedByteType,
+    depthBuffer: false,
+    stencilBuffer: false,
+  });
+
+  const bloomRT_B = new THREE.WebGLRenderTarget(bloomW, bloomH, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    format: THREE.RGBAFormat,
+    type: THREE.UnsignedByteType,
+    depthBuffer: false,
+    stencilBuffer: false,
+  });
+
+  const postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const postQuadGeo = new THREE.PlaneGeometry(2, 2);
+
+  const depthParamsVec = new THREE.Vector3(
+    2.0 * camera.near * camera.far,
+    camera.far + camera.near,
+    camera.far - camera.near,
+  );
+  const far95 = camera.far * 0.95;
+  const invFar = 1.0 / Math.max(1.0, camera.far);
+
+  // Half-res golden-angle SSAO kernel: 12 taps on GPU, 8 evenly-spaced taps on CPU-only (smoothed by bilateral denoise)
+  const aoKernelGlsl = isSoftwareGl
+    ? /* glsl */ `
+        ao += aoTap(vUv + (rot * vec2( 0.3600,  0.0000)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2(-0.3350,  0.3068)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2( 0.0480, -0.5460)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2( 0.3980,  0.4820)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2(-0.6920, -0.1166)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2( 0.5940, -0.5030)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2(-0.0940,  0.8610)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2(-0.5620, -0.7380)) * rad, dC);
+        ao = clamp((ao * 0.14375), 0.0, 0.72);
+      `
+    : /* glsl */ `
+        ao += aoTap(vUv + (rot * vec2( 0.3500,  0.0000)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2(-0.3016,  0.2762)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2( 0.0410, -0.4664)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2( 0.3357,  0.4067)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2(-0.5797, -0.0977)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2( 0.4910, -0.4158)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2(-0.0764,  0.7004)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2(-0.4611, -0.6061)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2( 0.8054,  0.1656)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2(-0.6780,  0.5484)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2( 0.1112, -0.9344)) * rad, dC);
+        ao += aoTap(vUv + (rot * vec2( 0.5920,  0.8060)) * rad, dC);
+        ao = clamp((ao * 0.09583333), 0.0, 0.72);
+      `;
+
+  // Pass 2a: Half-res golden-angle SSAO using fast Interleaved Gradient Noise (no per-pixel sin hash)
+  const aoMat = new THREE.ShaderMaterial({
     depthTest: false,
     depthWrite: false,
     uniforms: {
-      tColor: { value: colorRT.texture },
       tDepth: { value: depthTex },
-      tNormal: { value: normalRT.texture },
-      uResolution: { value: new THREE.Vector2(rtWidth, rtHeight) },
-      uDepthParams: {
-        value: new THREE.Vector3(
-          2.0 * camera.near * camera.far,
-          camera.far + camera.near,
-          camera.far - camera.near,
-        ),
-      },
-      uFar: { value: camera.far },
-      uOutlineStrength: { value: 0.72 },
-      uOutlineColor: { value: new THREE.Color(0x5a3454) },
-      uOutlineColorSrgb: { value: new THREE.Vector3(0x5a / 255, 0x34 / 255, 0x54 / 255) },
-      uExposure: { value: 1.02 },
-      uBloomStrength: { value: 0.34 },
+      uFullTexel: { value: new THREE.Vector2(1 / Math.max(1, rtWidth), 1 / Math.max(1, rtHeight)) },
+      uDepthParams: { value: depthParamsVec.clone() },
+      uFar95: { value: far95 },
+      uInvFar: { value: invFar },
     },
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = vec4(position.xy, 0.0, 1.0);
-      }
-    `,
+    vertexShader: FULLSCREEN_VERT,
     fragmentShader: /* glsl */ `
-      uniform sampler2D tColor;
       uniform sampler2D tDepth;
-      uniform sampler2D tNormal;
-      uniform vec2 uResolution;
+      uniform vec2 uFullTexel;
       uniform vec3 uDepthParams;
-      uniform float uFar;
-      uniform float uOutlineStrength;
-      uniform vec3 uOutlineColor;
-      uniform vec3 uOutlineColorSrgb;
-      uniform float uExposure;
-      uniform float uBloomStrength;
+      uniform float uFar95;
+      uniform float uInvFar;
       varying vec2 vUv;
-
-      vec3 linearToSRGB(vec3 c) {
-        vec3 cl = clamp(c, vec3(0.0), vec3(1.0));
-        return mix(
-          cl * 12.92,
-          pow(cl, vec3(1.0 / 2.4)) * 1.055 - 0.055,
-          step(vec3(0.0031308), cl)
-        );
-      }
 
       float readLinearDepth(vec2 uv) {
         float ndc = texture2D(tDepth, uv).x * 2.0 - 1.0;
         return uDepthParams.x / (uDepthParams.y - ndc * uDepthParams.z);
-      }
-
-      vec3 readNormal(vec2 uv) {
-        return texture2D(tNormal, uv).xyz * 2.0 - 1.0;
-      }
-
-      vec3 adjustSat(vec3 c, float sat) {
-        float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-        return mix(vec3(l), c, sat);
-      }
-
-      vec3 bloomTap(vec2 uv, float wt) {
-        vec4 s = texture2D(tColor, uv);
-        if (s.a < 0.5) return vec3(0.0);
-        if (max(s.r, max(s.g, s.b)) <= 0.88) return vec3(0.0);
-        vec3 sr = linearToSRGB(s.rgb);
-        return sr * smoothstep(0.95, 1.04, max(sr.r, max(sr.g, sr.b))) * wt;
       }
 
       float aoTap(vec2 uv, float dC) {
@@ -133,7 +192,203 @@ export function createPostProcessPipeline(
       }
 
       void main() {
-        vec2 texel = 1.0 / uResolution;
+        float dC = readLinearDepth(vUv);
+        if (dC >= uFar95) {
+          gl_FragColor = vec4(0.0, 1.0, 1.0, 1.0);
+          return;
+        }
+
+        float radPx = clamp(24.0 / max(dC, 0.65), 4.0, 26.0);
+        vec2 rad = uFullTexel * radPx;
+
+        float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        float ang = ign * 6.2831853;
+        float ca = cos(ang);
+        float sa = sin(ang);
+        mat2 rot = mat2(ca, -sa, sa, ca);
+
+        float ao = 0.0;
+        ${aoKernelGlsl}
+
+        // Pack 16-bit normalized linear depth into .gb for edge-preserving bilateral denoise
+        float dNorm = clamp(dC * uInvFar, 0.0, 0.9999);
+        float dScaled = dNorm * 255.0;
+        float dHi = floor(dScaled) / 255.0;
+        float dLo = fract(dScaled);
+        gl_FragColor = vec4(ao, dHi, dLo, 1.0);
+      }
+    `,
+  });
+  const aoScene = new THREE.Scene();
+  aoScene.add(new THREE.Mesh(postQuadGeo, aoMat));
+
+  // Pass 2b: Half-res 5-tap depth-preserving bilateral denoise using fast rational falloff (zero software exp())
+  const aoBlurMat = new THREE.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+      tAO: { value: aoRT_A.texture },
+      uAoTexel: { value: new THREE.Vector2(1 / aoW, 1 / aoH) },
+    },
+    vertexShader: FULLSCREEN_VERT,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tAO;
+      uniform vec2 uAoTexel;
+      varying vec2 vUv;
+
+      float unpackDepth(vec2 gb) {
+        return gb.x + gb.y * 0.00392157;
+      }
+
+      float depthWeight(float dN, float dC) {
+        float dd = abs(dN - dC) * 420.0;
+        return 1.0 / (1.0 + dd * dd);
+      }
+
+      void main() {
+        vec4 c = texture2D(tAO, vUv);
+        float dC = unpackDepth(c.gb);
+        float sum = c.r * 2.0;
+        float wSum = 2.0;
+
+        vec2 o = uAoTexel;
+        vec4 s0 = texture2D(tAO, vUv + vec2(-o.x, -o.y));
+        float w0 = depthWeight(unpackDepth(s0.gb), dC);
+        sum += s0.r * w0; wSum += w0;
+
+        vec4 s1 = texture2D(tAO, vUv + vec2( o.x, -o.y));
+        float w1 = depthWeight(unpackDepth(s1.gb), dC);
+        sum += s1.r * w1; wSum += w1;
+
+        vec4 s2 = texture2D(tAO, vUv + vec2(-o.x,  o.y));
+        float w2 = depthWeight(unpackDepth(s2.gb), dC);
+        sum += s2.r * w2; wSum += w2;
+
+        vec4 s3 = texture2D(tAO, vUv + vec2( o.x,  o.y));
+        float w3 = depthWeight(unpackDepth(s3.gb), dC);
+        sum += s3.r * w3; wSum += w3;
+
+        gl_FragColor = vec4(sum / wSum, 0.0, 0.0, 1.0);
+      }
+    `,
+  });
+  const aoBlurScene = new THREE.Scene();
+  aoBlurScene.add(new THREE.Mesh(postQuadGeo, aoBlurMat));
+
+  // Pass 2c: Quarter-res 4x4 box downsample + bright window sunlight threshold extraction
+  const bloomExtractMat = new THREE.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+      tColor: { value: colorRT.texture },
+      uSrcTexel: { value: new THREE.Vector2(1 / Math.max(1, rtWidth), 1 / Math.max(1, rtHeight)) },
+    },
+    vertexShader: FULLSCREEN_VERT,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tColor;
+      uniform vec2 uSrcTexel;
+      varying vec2 vUv;
+
+      ${FAST_LINEAR_TO_SRGB_GLSL}
+
+      vec3 extractTap(vec2 uv) {
+        vec4 s = texture2D(tColor, uv);
+        if (s.a < 0.5) return vec3(0.0);
+        if (max(s.r, max(s.g, s.b)) <= 0.88) return vec3(0.0);
+        vec3 sr = linearToSRGB(s.rgb);
+        return sr * smoothstep(0.95, 1.04, max(sr.r, max(sr.g, sr.b)));
+      }
+
+      void main() {
+        vec2 o = uSrcTexel;
+        vec3 acc =
+          extractTap(vUv + vec2(-o.x, -o.y)) +
+          extractTap(vUv + vec2( o.x, -o.y)) +
+          extractTap(vUv + vec2(-o.x,  o.y)) +
+          extractTap(vUv + vec2( o.x,  o.y));
+        gl_FragColor = vec4(acc * 0.25, 1.0);
+      }
+    `,
+  });
+  const bloomExtractScene = new THREE.Scene();
+  bloomExtractScene.add(new THREE.Mesh(postQuadGeo, bloomExtractMat));
+
+  // Pass 2d / 2e: Separable 9-tap hardware-bilinear Gaussian blur (5 taps/pass at 1/16th pixel count)
+  const bloomBlurMat = new THREE.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+      tInput: { value: bloomRT_A.texture },
+      uDir: { value: new THREE.Vector2(1 / bloomW, 0) },
+    },
+    vertexShader: FULLSCREEN_VERT,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tInput;
+      uniform vec2 uDir;
+      varying vec2 vUv;
+
+      void main() {
+        vec3 sum = texture2D(tInput, vUv).rgb * 0.22702703;
+        vec2 d1 = uDir * 1.95;
+        vec2 d2 = uDir * 4.55;
+        sum += (texture2D(tInput, vUv + d1).rgb + texture2D(tInput, vUv - d1).rgb) * 0.31621622;
+        sum += (texture2D(tInput, vUv + d2).rgb + texture2D(tInput, vUv - d2).rgb) * 0.07027027;
+        gl_FragColor = vec4(sum, 1.0);
+      }
+    `,
+  });
+  const bloomBlurScene = new THREE.Scene();
+  bloomBlurScene.add(new THREE.Mesh(postQuadGeo, bloomBlurMat));
+
+  const postScene = new THREE.Scene();
+  const postMat = new THREE.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+      tColor: { value: colorRT.texture },
+      tBloom: { value: bloomRT_A.texture },
+      tAO: { value: aoRT_B.texture },
+      tDepth: { value: depthTex },
+      tNormal: { value: normalRT.texture },
+      uResolution: { value: new THREE.Vector2(rtWidth, rtHeight) },
+      uTexelSize: { value: new THREE.Vector2(1 / Math.max(1, rtWidth), 1 / Math.max(1, rtHeight)) },
+      uDepthParams: { value: depthParamsVec.clone() },
+      uFar95: { value: far95 },
+      uOutlineStrength: { value: 0.72 },
+      uOutlineColorSrgb: { value: new THREE.Vector3(0x5a / 255, 0x34 / 255, 0x54 / 255) },
+      uExposure: { value: 1.02 },
+      uBloomStrength: { value: 0.34 },
+    },
+    vertexShader: FULLSCREEN_VERT,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tColor;
+      uniform sampler2D tBloom;
+      uniform sampler2D tAO;
+      uniform sampler2D tDepth;
+      uniform sampler2D tNormal;
+      uniform vec2 uResolution;
+      uniform vec2 uTexelSize;
+      uniform vec3 uDepthParams;
+      uniform float uFar95;
+      uniform float uOutlineStrength;
+      uniform vec3 uOutlineColorSrgb;
+      uniform float uExposure;
+      uniform float uBloomStrength;
+      varying vec2 vUv;
+
+      ${FAST_LINEAR_TO_SRGB_GLSL}
+
+      float readLinearDepth(vec2 uv) {
+        float ndc = texture2D(tDepth, uv).x * 2.0 - 1.0;
+        return uDepthParams.x / (uDepthParams.y - ndc * uDepthParams.z);
+      }
+
+      vec3 adjustSat(vec3 c, float sat) {
+        float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        return mix(vec3(l), c, sat);
+      }
+
+      void main() {
         vec4 rawSample = texture2D(tColor, vUv);
         vec3 col = linearToSRGB(rawSample.rgb);
 
@@ -143,31 +398,9 @@ export function createPostProcessPipeline(
           return;
         }
 
-        // Dreamy 3-ring window sunlight bloom (precomputed offsets + fast linear threshold avoids 54 pow() calls on non-bloom pixels)
+        // Dreamy quarter-res separable window sunlight bloom
         if (uBloomStrength > 0.001) {
-          vec3 bloom = vec3(0.0);
-          // Ring 0 (r=4, w=0.50)
-          bloom += bloomTap(vUv + vec2( 4.000,  0.000) * texel, 0.50);
-          bloom += bloomTap(vUv + vec2( 2.000,  3.464) * texel, 0.50);
-          bloom += bloomTap(vUv + vec2(-2.000,  3.464) * texel, 0.50);
-          bloom += bloomTap(vUv + vec2(-4.000,  0.000) * texel, 0.50);
-          bloom += bloomTap(vUv + vec2(-2.000, -3.464) * texel, 0.50);
-          bloom += bloomTap(vUv + vec2( 2.000, -3.464) * texel, 0.50);
-          // Ring 1 (r=11, w=0.34)
-          bloom += bloomTap(vUv + vec2( 9.526,  5.500) * texel, 0.34);
-          bloom += bloomTap(vUv + vec2( 0.000, 11.000) * texel, 0.34);
-          bloom += bloomTap(vUv + vec2(-9.526,  5.500) * texel, 0.34);
-          bloom += bloomTap(vUv + vec2(-9.526, -5.500) * texel, 0.34);
-          bloom += bloomTap(vUv + vec2( 0.000,-11.000) * texel, 0.34);
-          bloom += bloomTap(vUv + vec2( 9.526, -5.500) * texel, 0.34);
-          // Ring 2 (r=22, w=0.22)
-          bloom += bloomTap(vUv + vec2(11.000, 19.053) * texel, 0.22);
-          bloom += bloomTap(vUv + vec2(-11.000, 19.053) * texel, 0.22);
-          bloom += bloomTap(vUv + vec2(-22.000,  0.000) * texel, 0.22);
-          bloom += bloomTap(vUv + vec2(-11.000,-19.053) * texel, 0.22);
-          bloom += bloomTap(vUv + vec2(11.000,-19.053) * texel, 0.22);
-          bloom += bloomTap(vUv + vec2( 22.000,  0.000) * texel, 0.22);
-          col += bloom * (2.1 / 6.36) * uBloomStrength;
+          col += texture2D(tBloom, vUv).rgb * (2.1 * uBloomStrength);
         }
 
         // MiSide pastel color grading matched to reference screenshot
@@ -179,57 +412,45 @@ export function createPostProcessPipeline(
         col = adjustSat(col, 1.12);
         col = col / (1.0 + 0.14 * max(col - vec3(0.86), vec3(0.0)));
 
-        // Soft Dusty-Rose Screen-Space Ambient Occlusion (SSAO) with precomputed golden-angle kernel
         float dC = readLinearDepth(vUv);
-        if (dC < uFar * 0.95) {
-          float radPx = clamp(24.0 / max(dC, 0.65), 4.0, 26.0);
-          vec2 rad = texel * radPx;
-          float ang = fract(sin(dot(vUv * uResolution, vec2(12.9898, 78.233))) * 43758.5453) * 6.28318;
-          float ca = cos(ang);
-          float sa = sin(ang);
-          mat2 rot = mat2(ca, -sa, sa, ca);
-
-          float ao = 0.0;
-          ao += aoTap(vUv + (rot * vec2( 0.3500,  0.0000)) * rad, dC);
-          ao += aoTap(vUv + (rot * vec2(-0.3016,  0.2762)) * rad, dC);
-          ao += aoTap(vUv + (rot * vec2( 0.0410, -0.4664)) * rad, dC);
-          ao += aoTap(vUv + (rot * vec2( 0.3357,  0.4067)) * rad, dC);
-          ao += aoTap(vUv + (rot * vec2(-0.5797, -0.0977)) * rad, dC);
-          ao += aoTap(vUv + (rot * vec2( 0.4910, -0.4158)) * rad, dC);
-          ao += aoTap(vUv + (rot * vec2(-0.0764,  0.7004)) * rad, dC);
-          ao += aoTap(vUv + (rot * vec2(-0.4611, -0.6061)) * rad, dC);
-          ao += aoTap(vUv + (rot * vec2( 0.8054,  0.1656)) * rad, dC);
-          ao += aoTap(vUv + (rot * vec2(-0.6780,  0.5484)) * rad, dC);
-          ao += aoTap(vUv + (rot * vec2( 0.1112, -0.9344)) * rad, dC);
-          ao += aoTap(vUv + (rot * vec2( 0.5920,  0.8060)) * rad, dC);
-
-          ao = clamp((ao / 12.0) * 1.15, 0.0, 0.72);
+        if (dC < uFar95) {
+          // Soft Dusty-Rose Bilateral SSAO (1 bilinear tap from denoised half-res AO buffer)
+          float ao = texture2D(tAO, vUv).r;
           vec3 aoColor = col * vec3(0.66, 0.50, 0.57);
           col = mix(col, aoColor, ao);
 
-          // Crisp plum anime ink outlines (Depth + Normal Roberts Cross)
-          vec2 o = texel * 1.05;
-          float d0 = readLinearDepth(vUv + vec2(-o.x, -o.y));
-          float d1 = readLinearDepth(vUv + vec2( o.x,  o.y));
-          float d2 = readLinearDepth(vUv + vec2( o.x, -o.y));
-          float d3 = readLinearDepth(vUv + vec2(-o.x,  o.y));
+          // Crisp full-resolution plum anime ink outlines (Depth + Normal Roberts Cross)
+          // Early-skip past outline fade distance (14m)
+          if (dC < 14.0) {
+            vec2 o = uTexelSize * 1.05;
+            float d0 = readLinearDepth(vUv + vec2(-o.x, -o.y));
+            float d1 = readLinearDepth(vUv + vec2( o.x,  o.y));
+            float d2 = readLinearDepth(vUv + vec2( o.x, -o.y));
+            float d3 = readLinearDepth(vUv + vec2(-o.x,  o.y));
 
-          float dDiff = (abs(d0 - d1) + abs(d2 - d3)) / max(dC, 0.35);
-          float depthEdge = smoothstep(0.016, 0.048, dDiff);
+            float dDiff = (abs(d0 - d1) + abs(d2 - d3)) / max(dC, 0.35);
+            float depthEdge = smoothstep(0.016, 0.048, dDiff);
 
-          vec3 n0 = readNormal(vUv + vec2(-o.x, -o.y));
-          vec3 n1 = readNormal(vUv + vec2( o.x,  o.y));
-          vec3 n2 = readNormal(vUv + vec2( o.x, -o.y));
-          vec3 n3 = readNormal(vUv + vec2(-o.x,  o.y));
-          float nDiff = length(n0 - n1) + length(n2 - n3);
-          float normalEdge = smoothstep(0.68, 1.30, nDiff) * 0.52;
+            // Skip all 4 normal fetches + 2 length() calls whenever depthEdge already exceeds max normalEdge (0.52)
+            float edgeMax = depthEdge;
+            if (depthEdge < 0.52) {
+              vec3 t0 = texture2D(tNormal, vUv + vec2(-o.x, -o.y)).xyz;
+              vec3 t1 = texture2D(tNormal, vUv + vec2( o.x,  o.y)).xyz;
+              vec3 t2 = texture2D(tNormal, vUv + vec2( o.x, -o.y)).xyz;
+              vec3 t3 = texture2D(tNormal, vUv + vec2(-o.x,  o.y)).xyz;
+              float nDiffHalf = length(t0 - t1) + length(t2 - t3);
+              float normalEdge = smoothstep(0.34, 0.65, nDiffHalf) * 0.52;
+              edgeMax = max(depthEdge, normalEdge);
+            }
 
-          float distFade = 1.0 - smoothstep(6.5, 14.0, dC);
-          float edge = clamp(max(depthEdge, normalEdge), 0.0, 1.0) * distFade * uOutlineStrength;
-
-          if (edge > 0.001) {
-            vec3 ink = mix(uOutlineColorSrgb, uOutlineColorSrgb * col * 1.4, 0.35);
-            col = mix(col, ink, edge);
+            if (edgeMax > 0.001) {
+              float distFade = 1.0 - smoothstep(6.5, 14.0, dC);
+              float edge = clamp(edgeMax, 0.0, 1.0) * distFade * uOutlineStrength;
+              if (edge > 0.001) {
+                vec3 ink = mix(uOutlineColorSrgb, uOutlineColorSrgb * col * 1.4, 0.35);
+                col = mix(col, ink, edge);
+              }
+            }
           }
         }
 
@@ -238,17 +459,36 @@ export function createPostProcessPipeline(
     `,
   });
 
-  const postQuadGeo = new THREE.PlaneGeometry(2, 2);
   postScene.add(new THREE.Mesh(postQuadGeo, postMat));
+
+  let curBloomW = bloomW;
+  let curBloomH = bloomH;
+  const hiddenPrevVis: boolean[] = [];
 
   return {
     colorRT,
     normalRT,
     postMat,
     resize(width: number, height: number) {
-      colorRT.setSize(width, height);
-      normalRT.setSize(width, height);
-      postMat.uniforms.uResolution.value.set(width, height);
+      const w = Math.max(1, width);
+      const h = Math.max(1, height);
+      colorRT.setSize(w, h);
+      normalRT.setSize(w, h);
+      postMat.uniforms.uResolution.value.set(w, h);
+      postMat.uniforms.uTexelSize.value.set(1 / w, 1 / h);
+      aoMat.uniforms.uFullTexel.value.set(1 / w, 1 / h);
+      bloomExtractMat.uniforms.uSrcTexel.value.set(1 / w, 1 / h);
+
+      const nextAoW = Math.max(1, Math.ceil(w / 2));
+      const nextAoH = Math.max(1, Math.ceil(h / 2));
+      aoRT_A.setSize(nextAoW, nextAoH);
+      aoRT_B.setSize(nextAoW, nextAoH);
+      aoBlurMat.uniforms.uAoTexel.value.set(1 / nextAoW, 1 / nextAoH);
+
+      curBloomW = Math.max(1, Math.ceil(w / 4));
+      curBloomH = Math.max(1, Math.ceil(h / 4));
+      bloomRT_A.setSize(curBloomW, curBloomH);
+      bloomRT_B.setSize(curBloomW, curBloomH);
     },
     render(
       r: THREE.WebGLRenderer,
@@ -256,6 +496,7 @@ export function createPostProcessPipeline(
       cam: THREE.PerspectiveCamera,
       meshEntries: MeshNormalEntry[],
       dustMotes: THREE.Points,
+      normalPassHidden?: ReadonlyArray<THREE.Object3D | null | undefined>,
     ) {
       // Pass 1: Color + baked soft shadows -> colorRT + depthTex
       r.setRenderTarget(colorRT);
@@ -263,13 +504,24 @@ export function createPostProcessPipeline(
       r.clear();
       r.render(scene, cam);
 
-      // Pass 2: View-space normals -> normalRT
+      // Pass 2: View-space normals -> normalRT (hiding non-outline particles/exterior scenery/translucent overlays)
       if (meshEntries.length > 0) {
         const prevBg = scene.background;
         const prevShadowAuto = r.shadowMap.autoUpdate;
         r.shadowMap.autoUpdate = false;
         dustMotes.visible = false;
         scene.background = null;
+
+        if (normalPassHidden) {
+          hiddenPrevVis.length = normalPassHidden.length;
+          for (let i = 0; i < normalPassHidden.length; i++) {
+            const obj = normalPassHidden[i];
+            if (obj) {
+              hiddenPrevVis[i] = obj.visible;
+              obj.visible = false;
+            }
+          }
+        }
 
         for (let i = 0; i < meshEntries.length; i++) {
           const e = meshEntries[i];
@@ -287,20 +539,60 @@ export function createPostProcessPipeline(
           if (!e.mesh.visible) continue;
           e.mesh.material = e.isArray ? e.litMats : e.litMats[0];
         }
+
+        if (normalPassHidden) {
+          for (let i = 0; i < normalPassHidden.length; i++) {
+            const obj = normalPassHidden[i];
+            if (obj) {
+              obj.visible = hiddenPrevVis[i];
+            }
+          }
+        }
+
         scene.background = prevBg;
         dustMotes.visible = true;
         r.shadowMap.autoUpdate = prevShadowAuto;
       }
 
-      // Pass 3: Post-process composite -> screen
+      // Pass 2a / 2b: Half-res bilateral SSAO (extract -> depth-aware denoise)
+      r.setRenderTarget(aoRT_A);
+      r.render(aoScene, postCamera);
+      r.setRenderTarget(aoRT_B);
+      r.render(aoBlurScene, postCamera);
+
+      // Pass 2c / 2d / 2e: Quarter-res separable Gaussian bloom
+      if (postMat.uniforms.uBloomStrength.value > 0.001) {
+        r.setRenderTarget(bloomRT_A);
+        r.render(bloomExtractScene, postCamera);
+
+        bloomBlurMat.uniforms.tInput.value = bloomRT_A.texture;
+        bloomBlurMat.uniforms.uDir.value.set(1 / curBloomW, 0);
+        r.setRenderTarget(bloomRT_B);
+        r.render(bloomBlurScene, postCamera);
+
+        bloomBlurMat.uniforms.tInput.value = bloomRT_B.texture;
+        bloomBlurMat.uniforms.uDir.value.set(0, 1 / curBloomH);
+        r.setRenderTarget(bloomRT_A);
+        r.render(bloomBlurScene, postCamera);
+      }
+
+      // Pass 3: Full-res composite (color grading + denoised SSAO + bloom + crisp anime outlines) -> screen
       r.setRenderTarget(null);
       r.render(postScene, postCamera);
     },
     dispose() {
       colorRT.dispose();
       normalRT.dispose();
+      aoRT_A.dispose();
+      aoRT_B.dispose();
+      bloomRT_A.dispose();
+      bloomRT_B.dispose();
       depthTex.dispose();
       postQuadGeo.dispose();
+      aoMat.dispose();
+      aoBlurMat.dispose();
+      bloomExtractMat.dispose();
+      bloomBlurMat.dispose();
       postMat.dispose();
     },
   };

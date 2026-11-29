@@ -38,7 +38,13 @@ export interface PlanarMirrorsOptions {
 
 export interface PlanarMirrorsController {
   resize: (rtWidth: number, rtHeight: number) => void;
-  render: (renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) => void;
+  invalidate: () => void;
+  render: (
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    forceDynamic?: boolean,
+  ) => void;
   dispose: () => void;
 }
 
@@ -104,6 +110,7 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
 
   const maxDim = isSoftwareGl ? 640 : 1024;
   const supportsHalfFloat =
+    !isSoftwareGl &&
     renderer.capabilities.isWebGL2 &&
     (renderer.extensions.has('EXT_color_buffer_half_float') ||
       renderer.extensions.has('EXT_color_buffer_float'));
@@ -236,16 +243,43 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
     ),
   );
 
+  let mirrorCacheValid = false;
+  const lastCamMatrixElements = new Float32Array(16);
+  let lastCamFov = -1;
+
   return {
     resize(newRtWidth: number, newRtHeight: number) {
       const next = computeMirrorDimensions(newRtWidth, newRtHeight, maxDim);
       for (let i = 0; i < planarMirrors.length; i++) {
         planarMirrors[i].rt.setSize(next.width, next.height);
       }
+      mirrorCacheValid = false;
     },
-    render(r: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
+    invalidate() {
+      mirrorCacheValid = false;
+    },
+    render(
+      r: THREE.WebGLRenderer,
+      scene: THREE.Scene,
+      camera: THREE.PerspectiveCamera,
+      forceDynamic = false,
+    ) {
       if (planarMirrors.length === 0) return;
       camera.updateMatrixWorld();
+
+      const matEps = isSoftwareGl ? 1e-4 : 1e-5;
+      if (!forceDynamic && mirrorCacheValid && Math.abs(camera.fov - lastCamFov) < 1e-4) {
+        const elems = camera.matrixWorld.elements;
+        let sameMatrix = true;
+        for (let eIdx = 0; eIdx < 16; eIdx++) {
+          if (Math.abs(elems[eIdx] - lastCamMatrixElements[eIdx]) > matEps) {
+            sameMatrix = false;
+            break;
+          }
+        }
+        if (sameMatrix) return;
+      }
+
       _mCamPos.setFromMatrixPosition(camera.matrixWorld);
       _mProjScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       _mFrustum.setFromProjectionMatrix(_mProjScreen);
@@ -370,6 +404,12 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
         r.shadowMap.autoUpdate = prevShadowAuto;
         r.setRenderTarget(prevTarget);
       }
+      const elems = camera.matrixWorld.elements;
+      for (let eIdx = 0; eIdx < 16; eIdx++) {
+        lastCamMatrixElements[eIdx] = elems[eIdx];
+      }
+      lastCamFov = camera.fov;
+      mirrorCacheValid = true;
     },
     dispose() {
       planarMirrors.forEach((pm) => {

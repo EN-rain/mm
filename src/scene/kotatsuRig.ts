@@ -76,9 +76,25 @@ interface SteamWispItem {
   rotY: number;
 }
 
+function cloneRemappedCanvasTexture(
+  canvas: HTMLCanvasElement,
+  srcTex: THREE.Texture | null,
+  maxAniso: number,
+  wrapFallback: THREE.Wrapping = THREE.ClampToEdgeWrapping,
+): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = srcTex ? srcTex.wrapS : wrapFallback;
+  tex.wrapT = srcTex ? srcTex.wrapT : wrapFallback;
+  tex.flipY = srcTex ? srcTex.flipY : false;
+  tex.anisotropy = Math.min(maxAniso, 8);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
  * Remaps the square kotatsu floor mat (Alfombra) to match the exact pastel periwinkle-lavender
- * palette & crisp border stripe of the original circular floor mat (mat_75).
+ * palette & crisp border stripe of the room's floor rugs (mat_72 / mat_75 / mat_148).
  */
 function buildSquareMat75Texture(
   srcTex: THREE.Texture | null,
@@ -100,14 +116,24 @@ function buildSquareMat75Texture(
     const imgData = ctx.getImageData(0, 0, w, h);
     const d = imgData.data;
 
-    // Remap Alfombra's woven luminance range (147..174) directly onto mat_75's
-    // pastel periwinkle-lavender curve centered at #c5c8de (197, 200, 222)
+    // Precomputed 256-entry LUT avoids per-pixel float math during room load
+    const lutR = new Uint8Array(256);
+    const lutG = new Uint8Array(256);
+    const lutB = new Uint8Array(256);
+    for (let l = 0; l < 256; l++) {
+      const t = Math.max(0, Math.min(1, (l - 144) / 34));
+      lutR[l] = Math.round(186 + t * 22);
+      lutG[l] = Math.round(189 + t * 22);
+      lutB[l] = Math.round(215 + t * 15);
+    }
+
+    // Remap Alfombra's woven luminance range (144..178) onto the bedroom's pastel periwinkle-lavender
+    // curve centered at #c5c8de (197, 200, 222)
     for (let i = 0; i < d.length; i += 4) {
-      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      const t = Math.max(0, Math.min(1, (lum - 144) / 34));
-      d[i] = Math.round(186 + t * 22);
-      d[i + 1] = Math.round(189 + t * 22);
-      d[i + 2] = Math.round(215 + t * 15);
+      const lum = (77 * d[i] + 150 * d[i + 1] + 29 * d[i + 2]) >> 8;
+      d[i] = lutR[lum];
+      d[i + 1] = lutG[lum];
+      d[i + 2] = lutB[lum];
     }
     ctx.putImageData(imgData, 0, 0);
   } else {
@@ -115,21 +141,144 @@ function buildSquareMat75Texture(
     ctx.fillRect(0, 0, w, h);
   }
 
-  // Subtle crisp white-lavender border stripe matching the original mat_75 ring accent
+  // Subtle crisp white-lavender border stripe matching the room mats
   const inset = Math.round(Math.min(w, h) * 0.042);
   const strokeW = Math.max(4, Math.round(Math.min(w, h) * 0.016));
   ctx.strokeStyle = 'rgba(246, 247, 255, 0.88)';
   ctx.lineWidth = strokeW;
   ctx.strokeRect(inset, inset, w - inset * 2, h - inset * 2);
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = srcTex ? srcTex.wrapS : THREE.ClampToEdgeWrapping;
-  tex.wrapT = srcTex ? srcTex.wrapT : THREE.ClampToEdgeWrapping;
-  tex.flipY = srcTex ? srcTex.flipY : false;
-  tex.anisotropy = Math.min(maxAniso, 8);
-  tex.needsUpdate = true;
-  return tex;
+  return cloneRemappedCanvasTexture(canvas, srcTex, maxAniso);
+}
+
+/**
+ * Remaps the dark red GLB futon blanket (Manto, raw lum ~24..82) onto a cohesive
+ * pastel twilight-lilac / dusty lavender quilt palette harmonizing with the room's
+ * curtains, lavender walls (#ede5fa), and sofa/rugs (#ced2e4 / #c5c8de).
+ */
+function buildKotatsuBlanketTexture(
+  srcTex: THREE.Texture | null,
+  maxAniso: number,
+): THREE.CanvasTexture {
+  const srcImg = srcTex?.image as
+    | (HTMLImageElement | HTMLCanvasElement | ImageBitmap)
+    | undefined;
+  const w = srcImg && 'width' in srcImg && srcImg.width > 0 ? srcImg.width : 512;
+  const h = srcImg && 'height' in srcImg && srcImg.height > 0 ? srcImg.height : 512;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  if (srcImg && 'width' in srcImg && srcImg.width > 0) {
+    ctx.drawImage(srcImg as CanvasImageSource, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+
+    // Precomputed 256-entry LUT eliminates millions of Math.pow() calls on the main CPU thread
+    const lutR = new Uint8Array(256);
+    const lutG = new Uint8Array(256);
+    const lutB = new Uint8Array(256);
+    for (let l = 0; l < 256; l++) {
+      const rawT = Math.max(0, Math.min(1, (l - 32) / 42));
+      const t = Math.pow(rawT, 0.9);
+      lutR[l] = Math.round(132 + t * 68);
+      lutG[l] = Math.round(124 + t * 68);
+      lutB[l] = Math.round(178 + t * 56);
+    }
+
+    // Stretch Manto's narrow fold-shading range (32..74) smoothly into soft dusty lilac-lavender
+    // shadows (#8078ae) -> mid (#a098cd) -> sunlit pastel folds (#c5bfe8)
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = (77 * d[i] + 150 * d[i + 1] + 29 * d[i + 2]) >> 8;
+      d[i] = lutR[lum];
+      d[i + 1] = lutG[lum];
+      d[i + 2] = lutB[lum];
+    }
+    ctx.putImageData(imgData, 0, 0);
+  } else {
+    ctx.fillStyle = '#a098cd';
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // Delicate woven cross-hatch & soft lavender-cream quilt accent lines so fabric reads plush & cozy
+  ctx.strokeStyle = 'rgba(244, 240, 255, 0.12)';
+  ctx.lineWidth = Math.max(1, Math.round(Math.min(w, h) * 0.0028));
+  const step = Math.max(24, Math.round(Math.min(w, h) / 14));
+  ctx.beginPath();
+  for (let x = step * 0.5; x < w; x += step) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, h);
+  }
+  for (let y = step * 0.5; y < h; y += step) {
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+  }
+  ctx.stroke();
+
+  return cloneRemappedCanvasTexture(canvas, srcTex, maxAniso, THREE.RepeatWrapping);
+}
+
+/**
+ * Remaps the dark charcoal GLB wood textures (Tabla / Mesa, raw lum ~8..64) onto warm
+ * pastel honey-birch (for the tabletop) and soft warm walnut (for the under-frame),
+ * matching the birch/walnut furniture used across the rest of the bedroom.
+ */
+function buildKotatsuWoodTexture(
+  srcTex: THREE.Texture | null,
+  variant: 'top' | 'frame',
+  maxAniso: number,
+): THREE.CanvasTexture {
+  const srcImg = srcTex?.image as
+    | (HTMLImageElement | HTMLCanvasElement | ImageBitmap)
+    | undefined;
+  const w = srcImg && 'width' in srcImg && srcImg.width > 0 ? srcImg.width : 512;
+  const h = srcImg && 'height' in srcImg && srcImg.height > 0 ? srcImg.height : 512;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const isTop = variant === 'top';
+  // Top matches cornerPropsRig birch (#edd1b6 / #c69a74); frame uses warm soft walnut (#c99e7d / #9c6e50)
+  const rMin = isTop ? 198 : 156;
+  const rSpan = isTop ? 44 : 48;
+  const gMin = isTop ? 156 : 114;
+  const gSpan = isTop ? 58 : 46;
+  const bMin = isTop ? 120 : 88;
+  const bSpan = isTop ? 68 : 42;
+
+  if (srcImg && 'width' in srcImg && srcImg.width > 0) {
+    ctx.drawImage(srcImg as CanvasImageSource, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+
+    const lutR = new Uint8Array(256);
+    const lutG = new Uint8Array(256);
+    const lutB = new Uint8Array(256);
+    for (let l = 0; l < 256; l++) {
+      const rawT = Math.max(0, Math.min(1, (l - 10) / 54));
+      const t = Math.pow(rawT, 0.88);
+      lutR[l] = Math.round(rMin + t * rSpan);
+      lutG[l] = Math.round(gMin + t * gSpan);
+      lutB[l] = Math.round(bMin + t * bSpan);
+    }
+
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = (77 * d[i] + 150 * d[i + 1] + 29 * d[i + 2]) >> 8;
+      d[i] = lutR[lum];
+      d[i + 1] = lutG[lum];
+      d[i + 2] = lutB[lum];
+    }
+    ctx.putImageData(imgData, 0, 0);
+  } else {
+    ctx.fillStyle = isTop ? '#e3bfa0' : '#b78968';
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  return cloneRemappedCanvasTexture(canvas, srcTex, maxAniso, THREE.RepeatWrapping);
 }
 
 /**
@@ -237,24 +386,41 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
             finalMap = buildSquareMat75Texture(srcMap, maxAniso);
             if (srcMap) srcMap.dispose();
             disposables.push(finalMap);
+          } else if (lower.includes('manto')) {
+            finalMap = buildKotatsuBlanketTexture(srcMap, maxAniso);
+            if (srcMap) srcMap.dispose();
+            disposables.push(finalMap);
+          } else if (lower.includes('tabla')) {
+            finalMap = buildKotatsuWoodTexture(srcMap, 'top', maxAniso);
+            if (srcMap) srcMap.dispose();
+            disposables.push(finalMap);
+          } else if (lower.includes('mesa')) {
+            finalMap = buildKotatsuWoodTexture(srcMap, 'frame', maxAniso);
+            if (srcMap) srcMap.dispose();
+            disposables.push(finalMap);
           } else if (finalMap) {
             finalMap.colorSpace = THREE.SRGBColorSpace;
             finalMap.anisotropy = Math.min(maxAniso, 8);
             disposables.push(finalMap);
           }
 
-          // Match old circular mat_75 pastel periwinkle-lavender on Alfombra, and soften cloth/wood tints
+          // Calibrated soft emissive lift matching room lighting & cornerPropsRig materials
           let tint = 0xffffff;
           let emissive = 0x000000;
           let emissiveIntensity = 0;
-          if (lower.includes('manto')) {
-            tint = 0xe8c4da;
-            emissive = 0x4b243f;
+          if (lower.includes('alfombra')) {
+            emissive = 0x2c2a3f;
+            emissiveIntensity = 0.14;
+          } else if (lower.includes('manto')) {
+            emissive = 0x3b345c;
+            emissiveIntensity = 0.24;
+          } else if (lower.includes('tabla')) {
+            tint = 0xfff8f2;
+            emissive = 0x4a3121;
             emissiveIntensity = 0.22;
-          } else if (lower.includes('tabla') || lower.includes('mesa')) {
-            tint = 0xffeedf;
-            emissive = 0x523528;
-            emissiveIntensity = 0.28;
+          } else if (lower.includes('mesa')) {
+            emissive = 0x362015;
+            emissiveIntensity = 0.20;
           }
 
           const lambert = new THREE.MeshLambertMaterial({

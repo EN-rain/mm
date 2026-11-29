@@ -418,62 +418,6 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
         ctx.arc(cx, cy, 7, 0, Math.PI * 2);
         ctx.fill();
       }
-
-      // Minimalist geometric diamond crest (no character branding)
-      const cx = PW * 0.5;
-      const cy = 350;
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.strokeStyle = '#efe6da';
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.moveTo(0, -118);
-      ctx.lineTo(94, 0);
-      ctx.lineTo(0, 118);
-      ctx.lineTo(-94, 0);
-      ctx.closePath();
-      ctx.stroke();
-
-      ctx.strokeStyle = '#e6c88a';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(0, -96);
-      ctx.lineTo(74, 0);
-      ctx.lineTo(0, 96);
-      ctx.lineTo(-74, 0);
-      ctx.closePath();
-      ctx.stroke();
-
-      // Clean compass star center
-      ctx.fillStyle = '#e6c88a';
-      ctx.beginPath();
-      ctx.moveTo(0, -44);
-      ctx.lineTo(10, -10);
-      ctx.lineTo(44, 0);
-      ctx.lineTo(10, 10);
-      ctx.lineTo(0, 44);
-      ctx.lineTo(-10, 10);
-      ctx.lineTo(-44, 0);
-      ctx.lineTo(-10, -10);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-
-      // Editorial Serif Title
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#faf5ee';
-      ctx.font = '700 58px Georgia, "Times New Roman", serif';
-      ctx.fillText('D I A R Y', cx, 628);
-
-      // Gold dividing hairline
-      ctx.fillStyle = '#e6c88a';
-      ctx.fillRect(cx - 140, 660, 280, 2);
-
-      // Quiet subtitle
-      ctx.fillStyle = '#e8d9c4';
-      ctx.font = '500 24px Georgia, "Times New Roman", serif';
-      ctx.fillText('Personal Journal  ·  Notes', cx, 712);
-      ctx.textAlign = 'left';
     });
     return tex;
   }

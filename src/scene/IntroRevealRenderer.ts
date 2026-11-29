@@ -1,3 +1,5 @@
+import { acquireWebGLContext } from './webglBackend';
+
 const VERTEX_SHADER = `#version 300 es
 in vec2 aPosition;
 out vec2 vUv;
@@ -567,15 +569,20 @@ function requiredUniform(
 export function createIntroRevealRenderer(
   canvas: HTMLCanvasElement
 ): IntroRevealRenderer {
-  const gl = canvas.getContext('webgl2', {
-    alpha: true,
-    premultipliedAlpha: true,
-    antialias: true,
-    powerPreference: 'high-performance',
-  });
-  if (!gl || gl.isContextLost()) {
+  const acquired = acquireWebGLContext(
+    canvas,
+    {
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: true,
+    },
+    { requireWebGL2: true },
+  );
+  if (!acquired || !acquired.isWebGL2) {
     throw new Error('WebGL 2 is unavailable.');
   }
+  const gl = acquired.gl as WebGL2RenderingContext;
+  const isSoftwareGl = acquired.isSoftwareGl;
 
   const vertexShader = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
   const fragmentShader = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
@@ -623,7 +630,7 @@ export function createIntroRevealRenderer(
 
   const resize = () => {
     if (disposed || gl.isContextLost()) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
     const cssWidth = canvas.clientWidth || window.innerWidth;
     const cssHeight = canvas.clientHeight || window.innerHeight;
     const width = Math.max(1, Math.round(cssWidth * dpr));

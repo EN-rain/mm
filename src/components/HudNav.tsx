@@ -98,19 +98,13 @@ export function HudNav({
   };
 
   const toggleQuickMute = () => {
-    if (isSilent) {
-      const restore = Math.max(0.2, lastAudibleVolRef.current || 0.78);
-      bedroomAudio.setUserVolume(restore);
-      bedroomAudio.setMuted(false);
-    } else {
-      bedroomAudio.setMuted(true);
-    }
+    bedroomAudio.toggleMute();
   };
 
-  const updateVolumeFromClientX = (trackEl: HTMLElement, clientX: number) => {
+  const updateVolumeFromClientY = (trackEl: HTMLElement, clientY: number) => {
     const rect = trackEl.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    if (rect.height <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (rect.bottom - clientY) / rect.height));
     if (ratio <= 0.01) {
       bedroomAudio.setUserVolume(0);
     } else {
@@ -123,24 +117,19 @@ export function HudNav({
     return (
       <aside
         aria-label="Music volume control"
-        className={`pointer-events-auto rounded-xl border-[1.5px] border-[#5c283b] bg-[#faf5ed]/95 text-[#4a1c2d] shadow-[4px_4px_0_#6e2a3f] backdrop-blur-sm ${
-          compact ? 'w-52 px-2.5 py-2' : 'w-56 px-3 py-2.5'
+        className={`pointer-events-auto flex flex-col items-center rounded-xl border-[1.5px] border-[#5c283b] bg-[#faf5ed]/[0.97] text-[#4a1c2d] shadow-[4px_4px_0_#6e2a3f] ${
+          compact ? 'w-10 px-1.5 py-2' : 'w-11 px-1.5 py-2.5'
         }`}
       >
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={toggleQuickMute}
-            aria-label={isSilent ? 'Unmute music' : 'Mute music'}
-            title={isSilent ? 'Unmute' : 'Mute'}
-            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#4a1c2d] transition-colors hover:bg-[#5c283b]/10"
-          >
-            {isSilent ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-          </button>
+        <div className="flex flex-col items-center gap-2">
+          <span className="text-center font-mono text-[10px] font-semibold text-[#5e3848] tabular-nums">
+            {pct}%
+          </span>
 
           <div
             role="slider"
             tabIndex={0}
+            aria-orientation="vertical"
             aria-label="Adjust music volume"
             aria-valuemin={0}
             aria-valuemax={100}
@@ -149,12 +138,12 @@ export function HudNav({
               e.preventDefault();
               e.stopPropagation();
               e.currentTarget.setPointerCapture(e.pointerId);
-              updateVolumeFromClientX(e.currentTarget, e.clientX);
+              updateVolumeFromClientY(e.currentTarget, e.clientY);
             }}
             onPointerMove={(e) => {
               if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
               e.stopPropagation();
-              updateVolumeFromClientX(e.currentTarget, e.clientX);
+              updateVolumeFromClientY(e.currentTarget, e.clientY);
             }}
             onPointerUp={(e) => {
               if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -171,24 +160,32 @@ export function HudNav({
                 bedroomAudio.setUserVolume(Math.min(1, effectiveVolume + 0.05));
               }
             }}
-            className="relative flex h-6 flex-1 cursor-pointer touch-none items-center select-none focus:outline-none"
+            className={`relative flex w-6 cursor-pointer touch-none justify-center select-none focus:outline-none ${
+              compact ? 'h-24' : 'h-28'
+            }`}
           >
-            <div className="h-2 w-full overflow-hidden rounded-full border border-[#5c283b]/25 bg-[#e8d9ce]">
+            <div className="relative h-full w-2 overflow-hidden rounded-full border border-[#5c283b]/25 bg-[#e8d9ce]">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-[#8a2e46] to-[#b84a62]"
-                style={{ width: `${pct}%` }}
+                className="absolute inset-x-0 bottom-0 rounded-full bg-gradient-to-t from-[#8a2e46] to-[#b84a62]"
+                style={{ height: `${pct}%` }}
               />
             </div>
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.75px] border-[#5c283b] bg-[#faf5ed] shadow-[1px_1px_0_#6e2a3f]"
-              style={{ left: `${pct}%` }}
+              className="pointer-events-none absolute left-1/2 h-3.5 w-3.5 -translate-x-1/2 translate-y-1/2 rounded-full border-[1.75px] border-[#5c283b] bg-[#faf5ed] shadow-[1px_1px_0_#6e2a3f]"
+              style={{ bottom: `${pct}%` }}
             />
           </div>
 
-          <span className="w-8 shrink-0 text-right font-mono text-[11px] font-semibold text-[#5e3848] tabular-nums">
-            {pct}%
-          </span>
+          <button
+            type="button"
+            onClick={toggleQuickMute}
+            aria-label={isSilent ? 'Unmute music' : 'Mute music'}
+            title={isSilent ? 'Unmute' : 'Mute'}
+            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#4a1c2d] transition-colors hover:bg-[#5c283b]/10"
+          >
+            {isSilent ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+          </button>
         </div>
       </aside>
     );
@@ -205,37 +202,57 @@ export function HudNav({
   useEffect(() => {
     let rafId = 0;
     let disposed = false;
+    let lastTransform = '';
 
     const gaze = { rx: 0, ry: 0, targetRx: 0, targetRy: 0 };
+
+    const scheduleTick = () => {
+      if (disposed || rafId !== 0 || document.hidden) return;
+      const el = deckRef.current;
+      if (!el || el.offsetParent === null) return;
+      rafId = requestAnimationFrame(animate);
+    };
 
     const onPointerMove = (e: PointerEvent) => {
       const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
       const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
       gaze.targetRy = nx * 4.5;
       gaze.targetRx = -ny * 3.8;
+      scheduleTick();
     };
 
     const onPointerLeave = () => {
       gaze.targetRx = 0;
       gaze.targetRy = 0;
+      scheduleTick();
     };
 
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerleave', onPointerLeave);
 
     function animate() {
-      if (disposed) return;
+      rafId = 0;
+      if (disposed || document.hidden) return;
+      const el = deckRef.current;
+      if (!el || el.offsetParent === null) return;
 
-      gaze.rx += (gaze.targetRx - gaze.rx) * 0.09;
-      gaze.ry += (gaze.targetRy - gaze.ry) * 0.09;
-      if (deckRef.current) {
-        deckRef.current.style.transform = `rotateX(${gaze.rx.toFixed(2)}deg) rotateY(${gaze.ry.toFixed(2)}deg)`;
+      const dx = gaze.targetRx - gaze.rx;
+      const dy = gaze.targetRy - gaze.ry;
+      if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
+        gaze.rx = gaze.targetRx;
+        gaze.ry = gaze.targetRy;
+      } else {
+        gaze.rx += dx * 0.09;
+        gaze.ry += dy * 0.09;
+        rafId = requestAnimationFrame(animate);
       }
 
-      rafId = requestAnimationFrame(animate);
+      const nextTransform = `rotateX(${gaze.rx.toFixed(2)}deg) rotateY(${gaze.ry.toFixed(2)}deg)`;
+      if (nextTransform !== lastTransform) {
+        lastTransform = nextTransform;
+        el.style.transform = nextTransform;
+      }
     }
-
-    rafId = requestAnimationFrame(animate);
 
     return () => {
       disposed = true;
@@ -339,7 +356,7 @@ export function HudNav({
             onClick={toggleVolumeBar}
             aria-label="Adjust speaker volume"
             aria-expanded={showVolumeBar}
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-[7px] border-[1.5px] border-[#5c283b] bg-[#faf5ed]/95 text-[#4a1c2d] shadow-[0_2px_0_#8a2e46] backdrop-blur-sm active:scale-95"
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-[7px] border-[1.5px] border-[#5c283b] bg-[#faf5ed]/[0.97] text-[#4a1c2d] shadow-[0_2px_0_#8a2e46] active:scale-95"
           >
             {isSilent ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
           </button>
@@ -438,7 +455,7 @@ export function HudNav({
           <nav
             aria-label="Primary Navigation"
             role="tablist"
-            className="relative flex items-center gap-1.5 overflow-hidden rounded-[8px] border-[1.5px] border-[#5c283b] bg-[#faf5ed]/95 p-1.5 shadow-[0_3px_0_#8a2e46,0_10px_24px_rgba(74,28,45,0.22)] backdrop-blur-sm"
+            className="relative flex items-center gap-1.5 overflow-hidden rounded-[8px] border-[1.5px] border-[#5c283b] bg-[#faf5ed]/[0.97] p-1.5 shadow-[0_3px_0_#8a2e46,0_10px_24px_rgba(74,28,45,0.22)]"
           >
             {/* Mobile Top-Left EN Icon */}
             <button

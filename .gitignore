@@ -3,3 +3,4 @@ dist
 .env
 .env.local
 _ref_repos/
+.data/

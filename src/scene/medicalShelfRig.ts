@@ -118,6 +118,7 @@ function buildStyledMaterial(
   rawMat: THREE.Material,
   maxAniso: number,
   disposables: Array<{ dispose: () => void }>,
+  sharedPalette: Map<string, THREE.Material>,
 ): THREE.Material {
   const std = rawMat as THREE.MeshStandardMaterial;
   const matName = (std.name || '').toLowerCase();
@@ -141,6 +142,9 @@ function buildStyledMaterial(
 
   // Handle transparent glass shell on tonic_bottle.glb so inner red medicine shows through
   if (matName.includes('glass')) {
+    rawMat.dispose();
+    const cached = sharedPalette.get('glass');
+    if (cached) return cached;
     const glassMat = new THREE.MeshLambertMaterial({
       color: linearHex(0xe8f5ff),
       emissive: linearHex(0x7ca3bf),
@@ -150,52 +154,68 @@ function buildStyledMaterial(
       depthWrite: false,
       side: THREE.FrontSide,
     });
-    rawMat.dispose();
+    sharedPalette.set('glass', glassMat);
     disposables.push(glassMat);
     return glassMat;
   }
 
   if (matName.includes('liquid')) {
+    rawMat.dispose();
+    const cached = sharedPalette.get('liquid');
+    if (cached) return cached;
     const liquidMat = new THREE.MeshLambertMaterial({
       color: linearHex(0xe85a72),
       emissive: linearHex(0x611928),
       emissiveIntensity: 0.28,
       side: THREE.FrontSide,
     });
-    rawMat.dispose();
+    sharedPalette.set('liquid', liquidMat);
     disposables.push(liquidMat);
     return liquidMat;
   }
 
   // Remap Quaternius flat PBR materials into warm pastel-lit MeshLambertMaterials matching bedroom cel shading
+  let cacheKey: string | null = null;
   let color = std.color ? std.color.clone() : new THREE.Color(0xffffff);
   let emissive = 0x3b2c35;
   let emissiveIntensity = 0.22;
 
   if (matName.includes('white')) {
+    cacheKey = 'white';
     color = new THREE.Color(linearHex(0xf4eef2));
     emissive = 0x4c4048;
     emissiveIntensity = 0.24;
   } else if (matName.includes('red')) {
+    cacheKey = 'red';
     color = new THREE.Color(linearHex(0xde4758));
     emissive = 0x5c1824;
     emissiveIntensity = 0.26;
   } else if (matName.includes('lightgrey')) {
+    cacheKey = 'lightgrey';
     color = new THREE.Color(linearHex(0xd4cdd6));
     emissive = 0x403844;
     emissiveIntensity = 0.2;
   } else if (matName.includes('grey')) {
+    cacheKey = 'grey';
     color = new THREE.Color(linearHex(0x8b8191));
     emissive = 0x2f2936;
     emissiveIntensity = 0.18;
   } else if (matName.includes('black')) {
+    cacheKey = 'black';
     color = new THREE.Color(linearHex(0x3a303d));
     emissive = 0x1b1520;
     emissiveIntensity = 0.15;
   } else if (matName.includes('brown')) {
+    cacheKey = 'brown';
     color = new THREE.Color(linearHex(0xd49a6a));
     emissive = 0x4a2e19;
     emissiveIntensity = 0.22;
+  }
+
+  rawMat.dispose();
+  if (cacheKey) {
+    const cached = sharedPalette.get(cacheKey);
+    if (cached) return cached;
   }
 
   const lambert = new THREE.MeshLambertMaterial({
@@ -204,7 +224,7 @@ function buildStyledMaterial(
     emissiveIntensity,
     side: THREE.FrontSide,
   });
-  rawMat.dispose();
+  if (cacheKey) sharedPalette.set(cacheKey, lambert);
   disposables.push(lambert);
   return lambert;
 }
@@ -236,6 +256,7 @@ export function createMedicalShelfRig(opts: MedicalShelfRigOptions): MedicalShel
 
   const loader = new GLTFLoader();
   const templateCache = new Map<string, Promise<THREE.Group>>();
+  const sharedPalette = new Map<string, THREE.Material>();
 
   const loadTemplate = (url: string): Promise<THREE.Group> => {
     const existing = templateCache.get(url);
@@ -256,10 +277,10 @@ export function createMedicalShelfRig(opts: MedicalShelfRigOptions): MedicalShel
               std.metalnessMap?.dispose();
               std.aoMap?.dispose();
               std.emissiveMap?.dispose();
-              return buildStyledMaterial(raw, maxAniso, disposables);
+              return buildStyledMaterial(raw, maxAniso, disposables, sharedPalette);
             });
             m.material = Array.isArray(m.material) ? nextMats : nextMats[0];
-            m.castShadow = true;
+            m.castShadow = false;
             m.receiveShadow = true;
             disposables.push(m.geometry);
           });
@@ -310,7 +331,10 @@ export function createMedicalShelfRig(opts: MedicalShelfRigOptions): MedicalShel
           obj.matrixAutoUpdate = false;
           const m = obj as THREE.Mesh;
           if (m.isMesh && m.visible) {
-            registerSolidMesh(m, false);
+            const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+            if (!(mat && mat.transparent && !mat.depthWrite)) {
+              registerSolidMesh(m, false);
+            }
           }
         });
 

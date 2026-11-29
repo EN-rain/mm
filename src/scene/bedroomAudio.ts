@@ -144,6 +144,7 @@ class BedroomAudioManager {
   private shuffleQueue: number[];
   private playHistory: number[] = [];
   private userVolume = 0.78;
+  private lastAudibleVolume = 0.78;
   private muted = false;
   private ducked = false;
   private bgmStarted = false;
@@ -472,6 +473,9 @@ class BedroomAudioManager {
   setUserVolume(volume: number) {
     const clamped = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : this.userVolume));
     this.userVolume = clamped;
+    if (clamped > 0.02) {
+      this.lastAudibleVolume = clamped;
+    }
     if (clamped > 0 && this.muted) {
       this.muted = false;
       speakerSpatialAudio.setMuted(false);
@@ -485,6 +489,18 @@ class BedroomAudioManager {
 
   isMuted(): boolean {
     return this.muted;
+  }
+
+  toggleMute(): boolean {
+    const isSilent = this.muted || this.userVolume <= 0.01;
+    if (isSilent) {
+      const restore = Math.max(0.2, this.lastAudibleVolume || 0.78);
+      this.setUserVolume(restore);
+      this.setMuted(false);
+      return false;
+    }
+    this.setMuted(true);
+    return true;
   }
 
   setMuted(muted: boolean) {

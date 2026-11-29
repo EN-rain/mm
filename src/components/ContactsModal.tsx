@@ -7,9 +7,6 @@ interface ContactsModalProps {
   onLetterSent?: () => void;
 }
 
-const FORMSPREE_ENDPOINT = (import.meta.env.VITE_FORMSPREE_ENDPOINT as string | undefined)?.trim() || '';
-const FORMSUBMIT_ENDPOINT = `https://formsubmit.co/ajax/${encodeURIComponent(CONTACT_INFO.email)}`;
-
 export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProps) {
   const [fromField, setFromField] = useState('');
   const [message, setMessage] = useState('');
@@ -42,35 +39,24 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
     setStatusNote(null);
 
     try {
-      const endpoint = FORMSPREE_ENDPOINT || FORMSUBMIT_ENDPOINT;
-      const payload = FORMSPREE_ENDPOINT
-        ? { from: sender, message: bodyText }
-        : {
-            from: sender,
-            ...(sender.includes('@') ? { email: sender } : {}),
-            _subject: `Portfolio Letter from ${sender}`,
-            _template: 'table',
-            message: bodyText,
-          };
-
-      const res = await fetch(endpoint, {
+      const res = await fetch('/api/send-letter', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          from: sender,
+          message: bodyText,
+        }),
       });
 
-      if (!res.ok) throw new Error('Delivery failed');
+      const result = (await res.json().catch(() => null)) as
+        | { ok?: boolean; error?: string }
+        | null;
 
-      if (!FORMSPREE_ENDPOINT) {
-        const result = (await res.json().catch(() => null)) as
-          | { success?: boolean | string }
-          | null;
-        if (result && (result.success === false || result.success === 'false')) {
-          throw new Error('Delivery failed');
-        }
+      if (!res.ok || !result?.ok) {
+        throw new Error(result?.error || 'Could not send right now. Please try again.');
       }
 
       setStatusNote('Letter sent.');
@@ -82,9 +68,10 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
         setStatusNote(null);
         onClose();
       }, 1100);
-    } catch {
+    } catch (err) {
       setSubmitting(false);
-      setStatusNote('Could not send right now. Please try again.');
+      const errMsg = err instanceof Error ? err.message : '';
+      setStatusNote(errMsg || 'Could not send right now. Please try again.');
     }
   };
 

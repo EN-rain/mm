@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { linearHex } from './colorUtils';
-import type { DesktopSyncedState, MonitorViewportRect } from '../types/scene';
+import type { DesktopSyncedState, MonitorPowerState, MonitorViewportRect } from '../types/scene';
 import { DESKTOP_APPS, type DesktopAppId } from '../components/desktop/types';
 import { bedroomAudio } from './bedroomAudio';
 import {
@@ -9,6 +9,7 @@ import {
   DESKTOP_WALLPAPER_URL,
   DESKTOP_WORKAREA_H,
   formatDesktopClock,
+  MONITOR_BOOT_DURATION_MS,
   MONITOR_TASKBAR_H,
   MONITOR_VIRTUAL_H,
   MONITOR_VIRTUAL_W,
@@ -22,7 +23,9 @@ export interface MonitorOSController {
   worksCamTarget: THREE.Vector3;
   mobileWorksCamPos: THREE.Vector3;
   mobileWorksCamTarget: THREE.Vector3;
-  update: (nowSec: number) => void;
+  update: (nowSec: number, overlayOccluded?: boolean) => void;
+  powerOn: () => void;
+  getPowerState: () => MonitorPowerState;
   setActiveApp: (appId: DesktopAppId | null) => void;
   syncDesktopState: (state: DesktopSyncedState) => void;
   getViewportRect: () => MonitorViewportRect | null;
@@ -40,6 +43,7 @@ interface MonitorOSOptions {
   maxAniso: number;
   monitorTransform?: THREE.Matrix4;
   onOpenApp?: (appId: DesktopAppId) => void;
+  onPowerChange?: (state: MonitorPowerState, bootStartedAtMs: number | null) => void;
 }
 
 function roundRectPath(
@@ -104,7 +108,7 @@ function drawAppIconTile(
 }
 
 export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
-  const { roomRoot, camera, domElement, maxAniso, monitorTransform, onOpenApp } = opts;
+  const { roomRoot, camera, domElement, maxAniso, monitorTransform, onOpenApp, onPowerChange } = opts;
 
   const scrCenter = new THREE.Vector3(-2.1703, 1.013, 1.6147);
   const scrRight = new THREE.Vector3(-0.07704, 0.0, -0.99703).normalize();
@@ -158,8 +162,9 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     new THREE.Vector3(),
   ];
 
-  // Soft neutral monitor glow on desk & keyboard
-  const monitorLight = new THREE.PointLight(linearHex(0xfff1e2), 0.045 * Math.PI, 1.2, 1.0);
+  // Soft neutral monitor glow on desk & keyboard (starts at 0 while PC is powered off on 1st visit)
+  const FULL_MONITOR_LIGHT = 0.045 * Math.PI;
+  const monitorLight = new THREE.PointLight(linearHex(0xfff1e2), 0, 1.2, 1.0);
   monitorLight.position.copy(scrCenter).addScaledVector(scrNormal, 0.12);
   roomRoot.add(monitorLight);
 
@@ -209,6 +214,8 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
   roomRoot.add(monMesh);
 
   let hoverIdx = -1;
+  let powerState: MonitorPowerState = 'off';
+  let bootStartedAtMs: number | null = null;
   let desktopState: DesktopSyncedState = createInitialDesktopSyncedState();
   let lastMinuteKey = '';
   const iconImages = new Map<DesktopAppId, HTMLImageElement>();
@@ -243,7 +250,7 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
   wallpaperImg.src = DESKTOP_WALLPAPER_URL;
 
   function drawDesktopWallpaper() {
-    // Minimalistic pastel plum-rose layered silk wallpaper cached at 2x Retina
+    // Minimalistic twilight plum-lavender atmospheric wallpaper cached at 2x Retina
     const h = MONITOR_VIRTUAL_H - MONITOR_TASKBAR_H;
     if (!wallpaperCache) {
       wallpaperCache = document.createElement('canvas');
@@ -253,9 +260,9 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       if (wctx) {
         wctx.setTransform(DPR_SCALE, 0, 0, DPR_SCALE, 0, 0);
         const bgGrad = wctx.createLinearGradient(0, 0, MONITOR_VIRTUAL_W, h);
-        bgGrad.addColorStop(0, '#38273e');
-        bgGrad.addColorStop(0.55, '#7c5674');
-        bgGrad.addColorStop(1, '#cfa3b6');
+        bgGrad.addColorStop(0, '#1d172e');
+        bgGrad.addColorStop(0.55, '#41355e');
+        bgGrad.addColorStop(1, '#7d5472');
         wctx.fillStyle = bgGrad;
         wctx.fillRect(0, 0, MONITOR_VIRTUAL_W, h);
 
@@ -271,9 +278,9 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
           wctx.drawImage(wallpaperImg, dx, dy, dw, dh);
         }
 
-        const scrim = wctx.createLinearGradient(0, 0, MONITOR_VIRTUAL_W * 0.45, 0);
-        scrim.addColorStop(0, 'rgba(35, 23, 41, 0.25)');
-        scrim.addColorStop(1, 'rgba(35, 23, 41, 0)');
+        const scrim = wctx.createLinearGradient(0, 0, MONITOR_VIRTUAL_W * 0.42, 0);
+        scrim.addColorStop(0, 'rgba(18, 13, 28, 0.28)');
+        scrim.addColorStop(1, 'rgba(18, 13, 28, 0)');
         wctx.fillStyle = scrim;
         wctx.fillRect(0, 0, MONITOR_VIRTUAL_W, h);
       }
@@ -281,7 +288,7 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     if (wallpaperCache) {
       mctx.drawImage(wallpaperCache, 0, 0, MONITOR_VIRTUAL_W, h);
     } else {
-      fillPoly([[0, 0], [1024, 0], [1024, h], [0, h]], '#38273e');
+      fillPoly([[0, 0], [1024, 0], [1024, h], [0, h]], '#1d172e');
     }
   }
 
@@ -303,12 +310,7 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
         if (!app) continue;
         const isFocused = desktopState.activeAppId === app.id && !desktopState.minimized;
 
-        roundRectPath(mctx, bx, tbY + 6, bw, 32, 7);
-        mctx.fillStyle = isFocused ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.06)';
-        mctx.fill();
-        mctx.strokeStyle = isFocused ? 'rgba(56, 189, 248, 0.5)' : 'rgba(255, 255, 255, 0.1)';
-        mctx.lineWidth = 1;
-        mctx.stroke();
+        // Clean borderless taskbar tab (icon, title, and bottom focus indicator only)
 
         drawAppIconTile(
           mctx,
@@ -353,11 +355,154 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     mctx.textBaseline = 'alphabetic';
   }
 
+  function drawOffScreen() {
+    // Sleek matte powered-off dark obsidian panel with subtle glass sheen & warm standby LED
+    const bg = mctx.createRadialGradient(
+      MONITOR_VIRTUAL_W * 0.5,
+      MONITOR_VIRTUAL_H * 0.46,
+      40,
+      MONITOR_VIRTUAL_W * 0.5,
+      MONITOR_VIRTUAL_H * 0.5,
+      MONITOR_VIRTUAL_W * 0.72,
+    );
+    bg.addColorStop(0, '#13141c');
+    bg.addColorStop(1, '#090a0f');
+    mctx.fillStyle = bg;
+    mctx.fillRect(0, 0, MONITOR_VIRTUAL_W, MONITOR_VIRTUAL_H);
+
+    // Whisper-subtle diagonal screen glass reflection
+    const sheen = mctx.createLinearGradient(0, 0, MONITOR_VIRTUAL_W * 0.75, MONITOR_VIRTUAL_H * 0.85);
+    sheen.addColorStop(0, 'rgba(255, 255, 255, 0.032)');
+    sheen.addColorStop(0.45, 'rgba(255, 255, 255, 0.008)');
+    sheen.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    mctx.fillStyle = sheen;
+    mctx.fillRect(0, 0, MONITOR_VIRTUAL_W, MONITOR_VIRTUAL_H);
+
+    // Tiny amber-rose standby power indicator dot in bottom-right corner
+    const ledX = MONITOR_VIRTUAL_W - 22;
+    const ledY = MONITOR_VIRTUAL_H - 18;
+    const ledGlow = mctx.createRadialGradient(ledX, ledY, 0.5, ledX, ledY, 10);
+    ledGlow.addColorStop(0, 'rgba(232, 146, 174, 0.55)');
+    ledGlow.addColorStop(1, 'rgba(232, 146, 174, 0)');
+    mctx.fillStyle = ledGlow;
+    mctx.beginPath();
+    mctx.arc(ledX, ledY, 10, 0, Math.PI * 2);
+    mctx.fill();
+
+    mctx.fillStyle = '#d98aa4';
+    mctx.beginPath();
+    mctx.arc(ledX, ledY, 2.4, 0, Math.PI * 2);
+    mctx.fill();
+  }
+
+  function drawBootScreen(progress: number) {
+    const p = Math.max(0, Math.min(1, progress));
+    const cx = MONITOR_VIRTUAL_W * 0.5;
+    const cy = MONITOR_VIRTUAL_H * 0.48;
+
+    // 1. Standard matte black/slate OS boot backdrop
+    mctx.fillStyle = '#05070b';
+    mctx.fillRect(0, 0, MONITOR_VIRTUAL_W, MONITOR_VIRTUAL_H);
+
+    // 2. Crisp fade-in of boot emblem + orbiting spinner dots
+    const fadeIn = Math.min(1, Math.max(0, (p - 0.06) / 0.16));
+    if (fadeIn > 0) {
+      mctx.save();
+      mctx.globalAlpha = fadeIn;
+
+      // Minimal 4-pane OS emblem (no brand text)
+      const tile = 15;
+      const gap = 3;
+      const logoSize = tile * 2 + gap;
+      const lx = cx - logoSize * 0.5;
+      const ly = cy - 52;
+      mctx.fillStyle = '#38bdf8';
+      roundRectPath(mctx, lx, ly, tile, tile, 1.5);
+      mctx.fill();
+      roundRectPath(mctx, lx + tile + gap, ly, tile, tile, 1.5);
+      mctx.fill();
+      roundRectPath(mctx, lx, ly + tile + gap, tile, tile, 1.5);
+      mctx.fill();
+      roundRectPath(mctx, lx + tile + gap, ly + tile + gap, tile, tile, 1.5);
+      mctx.fill();
+
+      // Windows/Linux-style orbiting circular dots spinner
+      const spinCenterY = cy + 28;
+      const orbitR = 14;
+      const dotCount = 5;
+      const baseCycle = p * 2.25;
+      for (let i = 0; i < dotCount; i++) {
+        const raw = baseCycle - i * 0.085;
+        if (raw < 0) continue;
+        const frac = raw - Math.floor(raw);
+        const eased =
+          frac < 0.5 ? 4 * frac * frac * frac : 1 - Math.pow(-2 * frac + 2, 3) / 2;
+        const angle = -Math.PI * 0.5 + (0.28 * frac + 0.72 * eased) * Math.PI * 2;
+        const dx = cx + Math.cos(angle) * orbitR;
+        const dy = spinCenterY + Math.sin(angle) * orbitR;
+        const dotAlpha = 0.95 - i * 0.12;
+        mctx.fillStyle = `rgba(244, 244, 245, ${dotAlpha.toFixed(2)})`;
+        mctx.beginPath();
+        mctx.arc(dx, dy, 2.4, 0, Math.PI * 2);
+        mctx.fill();
+      }
+
+      if (p >= 0.72) {
+        const welcomeAlpha = Math.min(1, (p - 0.72) / 0.14);
+        mctx.save();
+        mctx.globalAlpha = fadeIn * welcomeAlpha;
+        mctx.textAlign = 'center';
+        mctx.textBaseline = 'middle';
+        mctx.fillStyle = '#a1a1aa';
+        mctx.font = `500 12px ${DESKTOP_FONT_STACK}`;
+        mctx.fillText('Welcome', cx, spinCenterY + 34);
+        mctx.restore();
+      }
+
+      mctx.restore();
+    }
+  }
+
   function drawMonitorOS() {
     mctx.save();
     mctx.setTransform(DPR_SCALE, 0, 0, DPR_SCALE, 0, 0);
 
-    // 1. Anime twilight desktop wallpaper (exact 1024x576 above taskbar)
+    if (powerState === 'off') {
+      drawOffScreen();
+      mctx.restore();
+      monTex.needsUpdate = true;
+      return;
+    }
+
+    if (powerState === 'booting' && bootStartedAtMs !== null) {
+      const p = Math.min(1, Math.max(0, (performance.now() - bootStartedAtMs) / MONITOR_BOOT_DURATION_MS));
+      if (p < 0.86) {
+        drawBootScreen(p);
+        mctx.restore();
+        monTex.needsUpdate = true;
+        return;
+      }
+      // Crossfade final 14% directly into desktop so handoff to DesktopMonitorOverlay is seamless
+      drawDesktopLayer();
+      const curtainAlpha = 1 - (p - 0.86) / 0.14;
+      if (curtainAlpha > 0.01) {
+        mctx.save();
+        mctx.globalAlpha = curtainAlpha;
+        drawBootScreen(1);
+        mctx.restore();
+      }
+      mctx.restore();
+      monTex.needsUpdate = true;
+      return;
+    }
+
+    drawDesktopLayer();
+    mctx.restore();
+    monTex.needsUpdate = true;
+  }
+
+  function drawDesktopLayer() {
+    // 1. Minimalist twilight plum-lavender desktop wallpaper (exact 1024x576 above taskbar)
     drawDesktopWallpaper();
 
     // 2. Application Icons on desktop
@@ -619,7 +764,7 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       mctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
       mctx.fillRect(padX, footLineY, innerW, 1);
 
-      // Tiny speaker icon
+      // Tiny speaker icon (no label text)
       const footY = wy + 148;
       mctx.strokeStyle = 'rgba(226, 154, 181, 0.9)';
       mctx.lineWidth = 1.25;
@@ -628,11 +773,6 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       mctx.beginPath();
       mctx.arc(padX + 5.5, footY + 7.2, 2.1, 0, Math.PI * 2);
       mctx.stroke();
-
-      mctx.fillStyle = '#a1a1aa';
-      mctx.font = `500 10px ${DESKTOP_FONT_STACK}`;
-      mctx.textAlign = 'left';
-      mctx.fillText('3D Desk Speaker', padX + 15, footY + 0.5);
 
       // Right "Tracks" button with list icon
       const trkX = padX + innerW;
@@ -718,9 +858,6 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
 
     // 4. Bottom Taskbar
     drawTaskbar();
-
-    mctx.restore();
-    monTex.needsUpdate = true;
   }
 
   for (const app of DESKTOP_APPS) {
@@ -773,18 +910,52 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     return -1;
   }
 
+  let lastBootDrawMs = 0;
+  let lastClockCheckSec = -1;
+
   return {
     worksCamPos,
     worksCamTarget,
     mobileWorksCamPos,
     mobileWorksCamTarget,
-    update(_nowSec: number) {
+    update(nowSec: number, overlayOccluded = false) {
+      if (powerState === 'booting' && bootStartedAtMs !== null) {
+        const nowMs = performance.now();
+        const elapsed = nowMs - bootStartedAtMs;
+        const t = Math.min(1, Math.max(0, elapsed / MONITOR_BOOT_DURATION_MS));
+        monitorLight.intensity = FULL_MONITOR_LIGHT * Math.min(1, t * 2.2);
+        if (elapsed >= MONITOR_BOOT_DURATION_MS) {
+          powerState = 'on';
+          monitorLight.intensity = FULL_MONITOR_LIGHT;
+          drawMonitorOS();
+          onPowerChange?.('on', bootStartedAtMs);
+        } else if (!overlayOccluded && nowMs - lastBootDrawMs >= 32) {
+          lastBootDrawMs = nowMs;
+          drawMonitorOS();
+        }
+        return;
+      }
+      if (powerState !== 'on') return;
+      const wholeSec = Math.floor(nowSec);
+      if (wholeSec === lastClockCheckSec) return;
+      lastClockCheckSec = wholeSec;
       const now = new Date();
       const key = `${now.getHours()}:${now.getMinutes()}`;
       if (key !== lastMinuteKey) {
         lastMinuteKey = key;
         drawMonitorOS();
       }
+    },
+    powerOn() {
+      if (powerState !== 'off') return;
+      powerState = 'booting';
+      bootStartedAtMs = performance.now();
+      monitorLight.intensity = FULL_MONITOR_LIGHT * 0.2;
+      drawMonitorOS();
+      onPowerChange?.('booting', bootStartedAtMs);
+    },
+    getPowerState() {
+      return powerState;
     },
     setActiveApp(appId: DesktopAppId | null) {
       if (desktopState.activeAppId !== appId) {
@@ -877,6 +1048,7 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       }
     },
     handlePointerUp(clientX: number, clientY: number): boolean {
+      if (powerState !== 'on') return false;
       const idx = hitMonitorIcon(clientX, clientY);
       if (idx < 0) return false;
       const app = DESKTOP_APPS[idx];
@@ -886,6 +1058,13 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       return true;
     },
     handlePointerMove(clientX: number, clientY: number): boolean {
+      if (powerState !== 'on') {
+        if (hoverIdx !== -1) {
+          hoverIdx = -1;
+          drawMonitorOS();
+        }
+        return false;
+      }
       const idx = hitMonitorIcon(clientX, clientY);
       if (idx !== hoverIdx) {
         hoverIdx = idx;
