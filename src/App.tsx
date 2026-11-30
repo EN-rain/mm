@@ -354,8 +354,65 @@ export function App() {
     }
   }, [isMobile, canRotateToLandscape]);
 
+  const hasAppliedInitialRouteRef = useRef(false);
+
+  // Open /about or /works directly when visited via sitemap or deep link
+  useEffect(() => {
+    if (!isLoaded || hasAppliedInitialRouteRef.current) return;
+    hasAppliedInitialRouteRef.current = true;
+    const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    if (normalizedPath === '/about') {
+      handleSelectNav('about');
+    } else if (normalizedPath === '/works') {
+      handleSelectNav('works');
+    }
+  }, [isLoaded, handleSelectNav]);
+
+  useEffect(() => {
+    const baseTitle = 'Edrian Nieves – Interactive 3D WebGL & Three.js Portfolio';
+    let targetPath = '/';
+    if (isExploreActive) {
+      document.title = `Explore 3D Room | ${baseTitle}`;
+    } else if (activeSection === 'about') {
+      document.title = `About Diary | ${baseTitle}`;
+      targetPath = '/about';
+    } else if (activeSection === 'works') {
+      document.title = `Works & Playable Desktop | ${baseTitle}`;
+      targetPath = '/works';
+    } else if (isPhoneOpen) {
+      document.title = `Contacts | ${baseTitle}`;
+    } else {
+      document.title = baseTitle;
+    }
+
+    if (hasAppliedInitialRouteRef.current && window.location.pathname !== targetPath) {
+      try {
+        window.history.replaceState(null, '', targetPath);
+      } catch {
+        // Ignore history restrictions in sandboxed iframes
+      }
+    }
+
+    const canonicalHref = `https://en-rain.tech${targetPath}`;
+    const canonicalEl = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (canonicalEl) canonicalEl.href = canonicalHref;
+    const ogUrlEl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+    if (ogUrlEl) ogUrlEl.content = canonicalHref;
+  }, [activeSection, isExploreActive, isPhoneOpen]);
+
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#f6d8e2]">
+      <header className="sr-only">
+        <h1>Edrian C. Nieves — Interactive 3D WebGL &amp; Three.js Developer Portfolio</h1>
+        <p>
+          Explore an interactive 3D stylized anime bedroom built with React, TypeScript, Three.js,
+          and WebGL2—an award-inspired creative developer showcase featuring cel-shaded ink
+          outlines, baked global illumination, a rigged hardcover About diary, real-time planar
+          mirrors, first-person 3D room exploration, and a playable virtual desktop OS featuring
+          Pocket Trades, StudentFlow, ChemQuest, Auvrynt, TypeDuel, and Tsuki AI.
+        </p>
+      </header>
+
       <BedroomCanvas
         ref={sceneRef}
         onProgress={handleProgress}
