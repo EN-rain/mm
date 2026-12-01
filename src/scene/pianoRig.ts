@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { MeshNormalEntry } from '../types/scene';
 import { linearHex } from './colorUtils';
+import { createGltfLoader } from './gltfLoaderFactory';
 
 export interface PianoRigController {
   group: THREE.Group;
@@ -54,7 +54,7 @@ export function createPianoRig(opts: PianoRigOptions): PianoRigController {
     addedEntries.push(entry);
   };
 
-  const loader = new GLTFLoader(loadingManager);
+  const loader = createGltfLoader(loadingManager);
   loader.load(
     PIANO_GLB_URL,
     (gltf) => {

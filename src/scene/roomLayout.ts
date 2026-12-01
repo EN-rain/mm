@@ -169,42 +169,45 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
       }
     }
 
-    const adj: number[][] = Array.from({ length: vertCount }, () => []);
-    for (let i = 0; i < idxAttr.count; i += 3) {
-      const a = idxAttr.getX(i);
-      const b = idxAttr.getX(i + 1);
-      const c = idxAttr.getX(i + 2);
-      adj[a].push(b, c);
-      adj[b].push(a, c);
-      adj[c].push(a, b);
-    }
+    // Only run BFS cord-strip if the original cord (minRawX ≈ -2.466 vs lamp-only ≈ -2.162) is still present
+    if (minRawX < -2.3) {
+      const adj: number[][] = Array.from({ length: vertCount }, () => []);
+      for (let i = 0; i < idxAttr.count; i += 3) {
+        const a = idxAttr.getX(i);
+        const b = idxAttr.getX(i + 1);
+        const c = idxAttr.getX(i + 2);
+        adj[a].push(b, c);
+        adj[b].push(a, c);
+        adj[c].push(a, b);
+      }
 
-    const cordVerts = new Uint8Array(vertCount);
-    const queue: number[] = [seedVert];
-    cordVerts[seedVert] = 1;
-    for (let head = 0; head < queue.length; head++) {
-      const cur = queue[head];
-      const nbs = adj[cur];
-      for (let j = 0; j < nbs.length; j++) {
-        const nb = nbs[j];
-        if (!cordVerts[nb]) {
-          cordVerts[nb] = 1;
-          queue.push(nb);
+      const cordVerts = new Uint8Array(vertCount);
+      const queue: number[] = [seedVert];
+      cordVerts[seedVert] = 1;
+      for (let head = 0; head < queue.length; head++) {
+        const cur = queue[head];
+        const nbs = adj[cur];
+        for (let j = 0; j < nbs.length; j++) {
+          const nb = nbs[j];
+          if (!cordVerts[nb]) {
+            cordVerts[nb] = 1;
+            queue.push(nb);
+          }
         }
       }
-    }
 
-    const keptIndices: number[] = [];
-    for (let i = 0; i < idxAttr.count; i += 3) {
-      const a = idxAttr.getX(i);
-      const b = idxAttr.getX(i + 1);
-      const c = idxAttr.getX(i + 2);
-      if (!cordVerts[a] && !cordVerts[b] && !cordVerts[c]) {
-        keptIndices.push(a, b, c);
+      const keptIndices: number[] = [];
+      for (let i = 0; i < idxAttr.count; i += 3) {
+        const a = idxAttr.getX(i);
+        const b = idxAttr.getX(i + 1);
+        const c = idxAttr.getX(i + 2);
+        if (!cordVerts[a] && !cordVerts[b] && !cordVerts[c]) {
+          keptIndices.push(a, b, c);
+        }
       }
+      pcLampMesh.geometry.setIndex(keptIndices);
+      pcLampMesh.geometry.computeBoundingSphere();
     }
-    pcLampMesh.geometry.setIndex(keptIndices);
-    pcLampMesh.geometry.computeBoundingSphere();
   }
 
   // 1. BED (Top-Left corner: headboard against the top -X wall, shifted to the left +Z wall)
@@ -310,9 +313,20 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
   const pcTowerMesh = roomRoot.getObjectByName('mesh_340') as THREE.Mesh | undefined;
   if (pcTowerMesh?.geometry?.attributes?.position) {
     pcTowerMesh.updateMatrix();
-    const pos340 = pcTowerMesh.geometry.attributes.position as THREE.BufferAttribute;
+    let pos340 = pcTowerMesh.geometry.attributes.position as THREE.BufferAttribute;
+    if (!(pos340.array instanceof Float32Array) || pos340.normalized) {
+      const f32 = new Float32Array(pos340.count * 3);
+      for (let i = 0; i < pos340.count; i++) {
+        vTmp.fromBufferAttribute(pos340, i);
+        f32[i * 3] = vTmp.x;
+        f32[i * 3 + 1] = vTmp.y;
+        f32[i * 3 + 2] = vTmp.z;
+      }
+      pos340 = new THREE.Float32BufferAttribute(f32, 3);
+      pcTowerMesh.geometry.setAttribute('position', pos340);
+    }
     const inv340 = pcTowerMesh.matrix.clone().invert();
-    const removedVerts = new Uint8Array(pos340.count);
+    let removedVerts: Uint8Array | null = null;
     for (let i = 0; i < pos340.count; i++) {
       vTmp.fromBufferAttribute(pos340, i).applyMatrix4(pcTowerMesh.matrix);
       if (vTmp.x > -0.5) {
@@ -320,13 +334,14 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
         vTmp.applyMatrix4(inv340);
         pos340.setXYZ(i, vTmp.x, vTmp.y, vTmp.z);
       } else if (vTmp.y >= 0.65) {
+        if (!removedVerts) removedVerts = new Uint8Array(pos340.count);
         removedVerts[i] = 1;
       }
     }
     pos340.needsUpdate = true;
 
     const idx340 = pcTowerMesh.geometry.index;
-    if (idx340) {
+    if (idx340 && removedVerts) {
       const keptIdx: number[] = [];
       for (let i = 0; i < idx340.count; i += 3) {
         const a = idx340.getX(i);
@@ -530,7 +545,7 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
       ? Array.isArray(pcTowerObj.material)
         ? pcTowerObj.material[0]
         : pcTowerObj.material
-      : null) || new THREE.MeshStandardMaterial({ color: 0x261d2e, roughness: 0.7 });
+      : null) || new THREE.MeshLambertMaterial({ color: 0x261d2e });
 
   const cableAndPlugGeos: THREE.BufferGeometry[] = [];
 
@@ -681,27 +696,27 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
     0.0042,
   );
 
-  // Socket 3 (X = +0.085) <- Articulated PC Desk Lamp (mesh_190, base center [-0.3227, 0.6934, -2.0939], back rim Z = -2.1602)
-  const pcLampCollarGeo = new THREE.CylinderGeometry(0.0052, 0.0074, 0.014, 10);
-  pcLampCollarGeo.rotateX(Math.PI / 2);
-  pcLampCollarGeo.translate(-0.3227, 0.6895, -2.164);
-  cableAndPlugGeos.push(pcLampCollarGeo);
-
+  // Socket 3 (X = +0.085) <- Articulated PC Desk Lamp (mesh_190)
+  // Seamlessly continues from the exact open end of mesh_190's built-in arm wire
+  // at [-0.2674, 0.6953, -2.1394] (radius ~0.0028, tangent [+0.737, -0.248, -0.628]),
+  // resting flush on the desk surface (Y = 0.683) before draping smoothly over the rear lip.
   addCableCurve(
     'cable_pc_lamp_power',
     [
-      [-0.3227, 0.6895, -2.14],
-      [-0.3227, 0.6895, -2.164],
-      [-0.318, 0.6878, -2.192],
-      [-0.275, 0.687, -2.265],
-      [-0.215, 0.687, -2.348],
-      [-0.17, 0.64, -2.366],
-      [-0.05, 0.44, -2.368],
-      [0.055, 0.22, -2.362],
-      [0.082, 0.118, -2.312],
+      [-0.2760, 0.6982, -2.1320],
+      [-0.2674, 0.6953, -2.1394],
+      [-0.246, 0.6878, -2.160],
+      [-0.232, 0.6860, -2.192],
+      [-0.222, 0.6860, -2.265],
+      [-0.215, 0.6860, -2.326],
+      [-0.207, 0.6830, -2.353],
+      [-0.180, 0.642, -2.366],
+      [-0.065, 0.440, -2.368],
+      [0.045, 0.220, -2.362],
+      [0.080, 0.118, -2.312],
       [socketXs[2], stripTopY + 0.044, stripZ],
     ],
-    0.0038,
+    0.003,
   );
 
   // Monitor DisplayPort/HDMI video cable (rear panel right of stand neck) -> cleanly behind desk -> PC Tower GPU

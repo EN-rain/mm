@@ -1,8 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import {
-  createIntroRevealRenderer,
-  type IntroRevealRenderer,
-} from '../scene/IntroRevealRenderer';
+import type { IntroRevealRenderer } from '../scene/IntroRevealRenderer';
 import { LoaderDoodles } from './LoaderDoodles';
 
 interface LoaderOverlayProps {
@@ -21,21 +18,32 @@ export function LoaderOverlay({ progress, hidden }: LoaderOverlayProps) {
   const revealTimeRef = useRef(0);
   const hasStartedRevealRef = useRef(false);
 
+  const [shouldWarmReveal, setShouldWarmReveal] = useState(false);
   const [rendererReady, setRendererReady] = useState(false);
   const [rendererFailed, setRendererFailed] = useState(false);
   const [isRevealing, setIsRevealing] = useState(false);
   const [unmounted, setUnmounted] = useState(false);
 
-  // Initialize custom procedural WebGL 2 IntroRevealRenderer synchronously on mount
+  // Trigger deferred WebGL2 reveal shader compilation once core loading crosses 30% so it finishes well before reveal start
   useEffect(() => {
-    if (unmounted) return;
+    if (!shouldWarmReveal && (clamped >= 30 || hidden)) {
+      setShouldWarmReveal(true);
+    }
+  }, [clamped, hidden, shouldWarmReveal]);
+
+  // Lazily load and initialize the custom WebGL2 IntroRevealRenderer without blocking initial FCP/LCP/TBT
+  useEffect(() => {
+    if (unmounted || !shouldWarmReveal) return;
     const canvas = canvasRef.current;
     if (!canvas) {
       setRendererFailed(true);
       return;
     }
 
+    let disposed = false;
     let instance: IntroRevealRenderer | null = null;
+    let idleHandle = 0;
+    let timeoutHandle = 0;
 
     const handleResize = () => {
       if (!instance) return;
@@ -43,25 +51,48 @@ export function LoaderOverlay({ progress, hidden }: LoaderOverlayProps) {
       instance.draw(revealProgressRef.current, revealTimeRef.current);
     };
 
-    try {
-      instance = createIntroRevealRenderer(canvas);
-      rendererRef.current = instance;
-      instance.resize();
-      instance.draw(revealProgressRef.current, revealTimeRef.current);
-      setRendererReady(true);
-    } catch (err) {
-      console.error(err);
-      setRendererFailed(true);
+    const initRenderer = () => {
+      void import('../scene/IntroRevealRenderer')
+        .then(({ createIntroRevealRenderer }) => {
+          if (disposed || !canvasRef.current) return;
+          instance = createIntroRevealRenderer(canvasRef.current);
+          rendererRef.current = instance;
+          instance.resize();
+          instance.draw(revealProgressRef.current, revealTimeRef.current);
+          window.addEventListener('resize', handleResize);
+          setRendererReady(true);
+        })
+        .catch((err) => {
+          if (disposed) return;
+          console.error(err);
+          setRendererFailed(true);
+        });
+    };
+
+    if (hidden) {
+      initRenderer();
+    } else {
+      const w = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      };
+      if (typeof w.requestIdleCallback === 'function') {
+        idleHandle = w.requestIdleCallback(initRenderer, { timeout: 600 });
+      } else {
+        timeoutHandle = window.setTimeout(initRenderer, 32);
+      }
     }
 
-    window.addEventListener('resize', handleResize);
-
     return () => {
+      disposed = true;
+      const w = window as Window & { cancelIdleCallback?: (id: number) => void };
+      if (idleHandle) w.cancelIdleCallback?.(idleHandle);
+      if (timeoutHandle) window.clearTimeout(timeoutHandle);
       window.removeEventListener('resize', handleResize);
       rendererRef.current = null;
       instance?.dispose();
     };
-  }, [unmounted]);
+  }, [unmounted, shouldWarmReveal]);
 
   // Run the custom WebGL2 cel-ink chamfer iris & halftone reveal when loading completes
   useEffect(() => {

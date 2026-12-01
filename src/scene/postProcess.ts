@@ -14,6 +14,14 @@ export interface PostProcessPipeline {
     dustMotes: THREE.Points,
     normalPassHidden?: ReadonlyArray<THREE.Object3D | null | undefined>,
   ) => void;
+  warmUp: (
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    meshEntries: MeshNormalEntry[],
+    dustMotes: THREE.Points,
+    normalPassHidden?: ReadonlyArray<THREE.Object3D | null | undefined>,
+  ) => Promise<void>;
   dispose: () => void;
 }
 
@@ -122,11 +130,18 @@ export function createPostProcessPipeline(
   });
 
   const postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  const postQuadGeo = new THREE.PlaneGeometry(2, 2);
+  // Single clipped fullscreen triangle avoids diagonal 2x2 pixel-quad helper overdraw on all 6 fullscreen passes
+  const postQuadGeo = new THREE.BufferGeometry();
+  postQuadGeo.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3),
+  );
+  postQuadGeo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 2, 0, 0, 2], 2));
 
+  // Pre-folded linear depth constants: linearZ = (near * far) / (far - depth * (far - near))
   const depthParamsVec = new THREE.Vector3(
-    2.0 * camera.near * camera.far,
-    camera.far + camera.near,
+    camera.near * camera.far,
+    camera.far,
     camera.far - camera.near,
   );
   const far95 = camera.far * 0.95;
@@ -182,13 +197,13 @@ export function createPostProcessPipeline(
       varying vec2 vUv;
 
       float readLinearDepth(vec2 uv) {
-        float ndc = texture2D(tDepth, uv).x * 2.0 - 1.0;
-        return uDepthParams.x / (uDepthParams.y - ndc * uDepthParams.z);
+        return uDepthParams.x / (uDepthParams.y - texture2D(tDepth, uv).x * uDepthParams.z);
       }
 
       float aoTap(vec2 uv, float dC) {
         float diff = dC - readLinearDepth(uv);
-        return smoothstep(0.014, 0.095, diff) * smoothstep(0.48, 0.08, abs(diff));
+        if (diff <= 0.014 || diff >= 0.48) return 0.0;
+        return smoothstep(0.014, 0.095, diff) * smoothstep(0.48, 0.08, diff);
       }
 
       void main() {
@@ -379,8 +394,7 @@ export function createPostProcessPipeline(
       ${FAST_LINEAR_TO_SRGB_GLSL}
 
       float readLinearDepth(vec2 uv) {
-        float ndc = texture2D(tDepth, uv).x * 2.0 - 1.0;
-        return uDepthParams.x / (uDepthParams.y - ndc * uDepthParams.z);
+        return uDepthParams.x / (uDepthParams.y - texture2D(tDepth, uv).x * uDepthParams.z);
       }
 
       vec3 adjustSat(vec3 c, float sat) {
@@ -434,13 +448,19 @@ export function createPostProcessPipeline(
             // Skip all 4 normal fetches + 2 length() calls whenever depthEdge already exceeds max normalEdge (0.52)
             float edgeMax = depthEdge;
             if (depthEdge < 0.52) {
-              vec3 t0 = texture2D(tNormal, vUv + vec2(-o.x, -o.y)).xyz;
-              vec3 t1 = texture2D(tNormal, vUv + vec2( o.x,  o.y)).xyz;
-              vec3 t2 = texture2D(tNormal, vUv + vec2( o.x, -o.y)).xyz;
-              vec3 t3 = texture2D(tNormal, vUv + vec2(-o.x,  o.y)).xyz;
-              float nDiffHalf = length(t0 - t1) + length(t2 - t3);
-              float normalEdge = smoothstep(0.34, 0.65, nDiffHalf) * 0.52;
-              edgeMax = max(depthEdge, normalEdge);
+              vec3 dt1 =
+                texture2D(tNormal, vUv + vec2(-o.x, -o.y)).xyz -
+                texture2D(tNormal, vUv + vec2( o.x,  o.y)).xyz;
+              vec3 dt2 =
+                texture2D(tNormal, vUv + vec2( o.x, -o.y)).xyz -
+                texture2D(tNormal, vUv + vec2(-o.x,  o.y)).xyz;
+              // Cauchy-Schwarz: a+b > 0.34 => a^2+b^2 > 0.34^2 / 2 = 0.0578; skip both sqrt()s on flat interiors
+              float dSq = dot(dt1, dt1) + dot(dt2, dt2);
+              if (dSq > 0.0578) {
+                float nDiffHalf = length(dt1) + length(dt2);
+                float normalEdge = smoothstep(0.34, 0.65, nDiffHalf) * 0.52;
+                edgeMax = max(depthEdge, normalEdge);
+              }
             }
 
             if (edgeMax > 0.001) {
@@ -504,7 +524,7 @@ export function createPostProcessPipeline(
       r.clear();
       r.render(scene, cam);
 
-      // Pass 2: View-space normals -> normalRT (hiding non-outline particles/exterior scenery/translucent overlays)
+      // Pass 2: View-space normals -> normalRT (hiding non-outline particles/exterior scenery/translucent overlays & outline hulls)
       if (meshEntries.length > 0) {
         const prevBg = scene.background;
         const prevShadowAuto = r.shadowMap.autoUpdate;
@@ -579,6 +599,146 @@ export function createPostProcessPipeline(
       // Pass 3: Full-res composite (color grading + denoised SSAO + bloom + crisp anime outlines) -> screen
       r.setRenderTarget(null);
       r.render(postScene, postCamera);
+    },
+    async warmUp(
+      r: THREE.WebGLRenderer,
+      scene: THREE.Scene,
+      cam: THREE.PerspectiveCamera,
+      meshEntries: MeshNormalEntry[],
+      dustMotes: THREE.Points,
+      normalPassHidden?: ReadonlyArray<THREE.Object3D | null | undefined>,
+    ) {
+      const rAny = r as THREE.WebGLRenderer & {
+        compileAsync?: (obj: THREE.Object3D, c: THREE.Camera) => Promise<THREE.Object3D>;
+      };
+      const compileScene = async (s: THREE.Scene, c: THREE.Camera) => {
+        if (typeof rAny.compileAsync === 'function') {
+          try {
+            await rAny.compileAsync(s, c);
+            return;
+          } catch {
+            // Fallback to sync compile
+          }
+        }
+        r.compile(s, c);
+      };
+
+      const yieldTick = () =>
+        new Promise<void>((resolve) => {
+          if (typeof window !== 'undefined') window.setTimeout(resolve, 0);
+          else setTimeout(resolve, 0);
+        });
+
+      // 1. Pre-compile all 5 cel-shading & post-process fullscreen shaders (SSAO, bilateral denoise, bloom, ink outlines)
+      await compileScene(aoScene, postCamera);
+      await compileScene(aoBlurScene, postCamera);
+      await compileScene(bloomExtractScene, postCamera);
+      await compileScene(bloomBlurScene, postCamera);
+      await compileScene(postScene, postCamera);
+      await yieldTick();
+
+      // 2. Pre-compile the view-space normal outline pass materials (normalMatFront / normalMatDouble)
+      if (meshEntries.length > 0) {
+        const prevBg = scene.background;
+        const prevShadowAuto = r.shadowMap.autoUpdate;
+        const prevTarget = r.getRenderTarget();
+        const savedCulled: Array<{ obj: THREE.Object3D; culled: boolean }> = [];
+
+        try {
+          if (!isSoftwareGl) {
+            // Temporarily disable frustum culling for 1 offscreen warm-up pass so off-camera meshes
+            // (monitor, piano, wardrobe, vanity, book) upload VBOs and bind PSOs against colorRT & normalRT.
+            scene.traverse((obj) => {
+              if ((obj as THREE.Mesh).isMesh) {
+                savedCulled.push({ obj, culled: obj.frustumCulled });
+                obj.frustumCulled = false;
+              }
+            });
+
+            r.setRenderTarget(colorRT);
+            r.setClearAlpha(1);
+            r.clear();
+            r.render(scene, cam);
+          }
+
+          r.shadowMap.autoUpdate = false;
+          dustMotes.visible = false;
+          scene.background = null;
+
+          if (normalPassHidden) {
+            hiddenPrevVis.length = normalPassHidden.length;
+            for (let i = 0; i < normalPassHidden.length; i++) {
+              const obj = normalPassHidden[i];
+              if (obj) {
+                hiddenPrevVis[i] = obj.visible;
+                obj.visible = false;
+              }
+            }
+          }
+
+          for (let i = 0; i < meshEntries.length; i++) {
+            const e = meshEntries[i];
+            e.mesh.material = e.isArray ? e.normalMats : e.normalMats[0];
+          }
+
+          await compileScene(scene, cam);
+
+          if (!isSoftwareGl) {
+            r.setRenderTarget(normalRT);
+            r.setClearColor(NORMAL_CLEAR_COLOR, 1);
+            r.clear();
+            r.render(scene, cam);
+          }
+        } finally {
+          for (let i = 0; i < meshEntries.length; i++) {
+            const e = meshEntries[i];
+            e.mesh.material = e.isArray ? e.litMats : e.litMats[0];
+          }
+          for (let i = 0; i < savedCulled.length; i++) {
+            savedCulled[i].obj.frustumCulled = savedCulled[i].culled;
+          }
+          if (normalPassHidden) {
+            for (let i = 0; i < normalPassHidden.length; i++) {
+              const obj = normalPassHidden[i];
+              if (obj) {
+                obj.visible = hiddenPrevVis[i];
+              }
+            }
+          }
+          scene.background = prevBg;
+          dustMotes.visible = true;
+          r.shadowMap.autoUpdate = prevShadowAuto;
+          r.setRenderTarget(prevTarget);
+        }
+      }
+
+      // 3. Execute all 5 post-process passes once into their offscreen targets on hardware GPUs
+      //    so FBO attachments, depth textures, and fragment pipelines are 100% warm before frame 1.
+      if (!isSoftwareGl) {
+        const prevTarget = r.getRenderTarget();
+        try {
+          r.setRenderTarget(aoRT_A);
+          r.render(aoScene, postCamera);
+          r.setRenderTarget(aoRT_B);
+          r.render(aoBlurScene, postCamera);
+
+          r.setRenderTarget(bloomRT_A);
+          r.render(bloomExtractScene, postCamera);
+          bloomBlurMat.uniforms.tInput.value = bloomRT_A.texture;
+          bloomBlurMat.uniforms.uDir.value.set(1 / curBloomW, 0);
+          r.setRenderTarget(bloomRT_B);
+          r.render(bloomBlurScene, postCamera);
+          bloomBlurMat.uniforms.tInput.value = bloomRT_B.texture;
+          bloomBlurMat.uniforms.uDir.value.set(0, 1 / curBloomH);
+          r.setRenderTarget(bloomRT_A);
+          r.render(bloomBlurScene, postCamera);
+
+          r.setRenderTarget(null);
+          r.render(postScene, postCamera);
+        } finally {
+          r.setRenderTarget(prevTarget);
+        }
+      }
     },
     dispose() {
       colorRT.dispose();

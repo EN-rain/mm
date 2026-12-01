@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createGltfLoader } from './gltfLoaderFactory';
 import { linearHex } from './colorUtils';
 
 export interface ExploreController {
@@ -11,6 +11,7 @@ export interface ExploreController {
     onExitSyncCamera: (pos: THREE.Vector3, target: THREE.Vector3, skipReturnFly: boolean) => void,
   ) => void;
   setVirtualMove: (right: number, forward: number) => void;
+  toggleFreeLook: () => void;
   update: (dt: number) => void;
   onBeforeMirrorRender: () => void;
   onAfterMirrorRender: () => void;
@@ -772,6 +773,29 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     return minC;
   }
 
+  const _prevLegLElems = new Float32Array(16);
+  const _prevLegRElems = new Float32Array(16);
+  let skirtPrevValid = false;
+  let skirtSettled = false;
+
+  function matrixElementsMatch(
+    matElems: number[],
+    prevElems: Float32Array,
+  ): boolean {
+    for (let i = 0; i < 16; i++) {
+      if (Math.abs(matElems[i] - prevElems[i]) > 1e-5) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function writeMatrixElements(matElems: number[], targetElems: Float32Array) {
+    for (let i = 0; i < 16; i++) {
+      targetElems[i] = matElems[i];
+    }
+  }
+
   function updateSkirtRig(
     step: number,
     moveFwd: number,
@@ -783,8 +807,26 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     if (!skirtRig) return;
     const { leftLeg, rightLeg, legLocalLen, chains, reqFlares, coupledFlares } = skirtRig;
 
-    // Ensure hips & legs have up-to-date world transforms from the AnimationMixer
-    mitaBodyGroup.updateMatrixWorld(true);
+    // updateRaidenLocomotion already updated hips & leg world transforms via mitaBodyGroup.updateMatrixWorld(true);
+    // updateHeadRig / updateRaidenBraidGravity only touch upper spine/neck/head/braid bones.
+    if (!raidenLocoRig) {
+      mitaBodyGroup.updateMatrixWorld(true);
+    }
+
+    const turnFlutter = Math.min(0.045, Math.abs(yawVel) * 0.018);
+    const speedMag = Math.min(1.0, Math.hypot(moveFwd, moveRight));
+    const isMotionIdle = bobAmp < 1e-4 && speedMag < 1e-4 && turnFlutter < 1e-5;
+
+    if (
+      skirtSettled &&
+      skirtPrevValid &&
+      isMotionIdle &&
+      matrixElementsMatch(leftLeg.matrixWorld.elements, _prevLegLElems) &&
+      matrixElementsMatch(rightLeg.matrixWorld.elements, _prevLegRElems)
+    ) {
+      return;
+    }
+
     _mInvL.copy(leftLeg.matrixWorld).invert();
     _mInvR.copy(rightLeg.matrixWorld).invert();
 
@@ -818,8 +860,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     }
 
     // 3. Crisp spring-damper settling with hard thigh-collision floor and restrained trailing sway
-    const turnFlutter = Math.min(0.045, Math.abs(yawVel) * 0.018);
-    const speedMag = Math.min(1.0, Math.hypot(moveFwd, moveRight));
+    let allSettled = isMotionIdle;
 
     for (let i = 0; i < n; i++) {
       const chain = chains[i];
@@ -844,11 +885,27 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         chain.flareVel = 0;
       }
 
+      if (
+        allSettled &&
+        (Math.abs(chain.flareVel) >= 1e-4 || Math.abs(targetFlare - chain.currentFlare) >= 1e-4)
+      ) {
+        allSettled = false;
+      }
+
       applySkirtChainFlare(
         chain,
         chain.currentFlare,
         Math.max(0, walkRipple + turnFlutter * 0.2 * sideScale),
       );
+    }
+
+    if (allSettled) {
+      writeMatrixElements(leftLeg.matrixWorld.elements, _prevLegLElems);
+      writeMatrixElements(rightLeg.matrixWorld.elements, _prevLegRElems);
+      skirtPrevValid = true;
+      skirtSettled = true;
+    } else {
+      skirtSettled = false;
     }
   }
 
@@ -1092,8 +1149,19 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
                 specStrength: '0.05',
               };
 
-    mat.customProgramCacheKey = () => `raiden_anime_cel_${profile}_v2`;
+    mat.customProgramCacheKey = () => `raiden_anime_cel_${profile}_v4`;
     mat.onBeforeCompile = (shader) => {
+      // Negative mipmap LOD bias (-0.45) preserves crisp anime linework & brocade with zero UV seam haloing
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+          vec4 sampledDiffuseColor = texture2D( map, vMapUv, -0.45 );
+          #ifdef DECODE_VIDEO_TEXTURE
+            sampledDiffuseColor = sRGBTransferEOTF( sampledDiffuseColor );
+          #endif
+          diffuseColor *= sampledDiffuseColor;
+        #endif`,
+      );
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <opaque_fragment>',
         `{
@@ -1346,14 +1414,14 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     }
   }
 
-  const bodyLoader = new GLTFLoader();
+  const bodyLoader = createGltfLoader();
   let avatarLoadStarted = false;
 
   function ensureAvatarLoaded() {
     if (avatarLoadStarted || disposed) return;
     avatarLoadStarted = true;
     bodyLoader.load(
-      '/assets/raiden_shogun_smol.glb',
+      '/assets/raiden_shogun_smol.glb?v=7',
       (bgltf) => {
         if (disposed) return;
         const bRoot = bgltf.scene;
@@ -1467,7 +1535,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
           const std = mat as THREE.MeshStandardMaterial;
           if (std.map) {
             std.map.colorSpace = THREE.SRGBColorSpace;
-            std.map.anisotropy = Math.min(maxAniso, 8);
+            std.map.anisotropy = Math.min(maxAniso, 16);
           }
           const cacheKey = `${std.map?.uuid ?? 'none'}|${profile}|${isTransparentOverlay ? 't' : 'o'}`;
           let celMat = celMatCache.get(cacheKey);
@@ -1541,16 +1609,85 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     mitaCurAnim = nextKey;
   }
 
+  let freeLookEnabled = false;
+  let freeLookLastX: number | null = null;
+  let freeLookLastY: number | null = null;
+  let wasPointerLocked = false;
+
+  function syncFreeLookCursor() {
+    if (!exploreActive) {
+      domElement.style.cursor = 'default';
+    } else if (exploreDragging) {
+      domElement.style.cursor = 'grabbing';
+    } else if (freeLookEnabled) {
+      domElement.style.cursor = 'crosshair';
+    } else {
+      domElement.style.cursor = 'grab';
+    }
+  }
+
+  function setFreeLook(next: boolean) {
+    const enable = Boolean(next) && exploreActive && getPhoneProgress() <= 0.05;
+    freeLookEnabled = enable;
+    freeLookLastX = null;
+    freeLookLastY = null;
+
+    if (enable) {
+      if (document.pointerLockElement !== domElement && domElement.requestPointerLock) {
+        try {
+          const maybePromise = domElement.requestPointerLock() as unknown as Promise<void> | undefined;
+          if (maybePromise && typeof maybePromise.catch === 'function') {
+            maybePromise.catch(() => {
+              // Fallback to unlocked cursor free-look seamlessly when pointer lock is unavailable
+            });
+          }
+        } catch {
+          // Fallback to unlocked cursor free-look seamlessly when pointer lock is unavailable
+        }
+      }
+    } else if (document.pointerLockElement === domElement && document.exitPointerLock) {
+      try {
+        document.exitPointerLock();
+      } catch {
+        // Ignore
+      }
+    }
+
+    syncFreeLookCursor();
+    const locked = exploreActive && document.pointerLockElement === domElement;
+    onPointerLockChange(exploreActive && (locked || freeLookEnabled));
+  }
+
   function updatePointerLock() {
     const locked = exploreActive && document.pointerLockElement === domElement;
-    if (locked) pointerLockAt = performance.now();
-    onPointerLockChange(locked);
+    if (locked) {
+      pointerLockAt = performance.now();
+      freeLookEnabled = true;
+    } else if (wasPointerLocked) {
+      freeLookEnabled = false;
+      freeLookLastX = null;
+      freeLookLastY = null;
+    }
+    wasPointerLocked = locked;
+    syncFreeLookCursor();
+    onPointerLockChange(exploreActive && (locked || freeLookEnabled));
   }
 
   function onKeyDown(e: KeyboardEvent) {
     if (!exploreActive) return;
     const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase() || '';
     if (tag === 'input' || tag === 'textarea') return;
+    if (e.code === 'KeyQ') {
+      if (!e.repeat) {
+        e.preventDefault();
+        setFreeLook(!freeLookEnabled);
+      }
+      return;
+    }
+    if (e.code === 'Escape' && freeLookEnabled) {
+      setFreeLook(false);
+      return;
+    }
     exploreKeys[e.code] = true;
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
       e.preventDefault();
@@ -1566,6 +1703,9 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
       exploreKeys[k] = false;
     });
     exploreDragging = false;
+    if (freeLookEnabled) {
+      setFreeLook(false);
+    }
   }
 
   function onCanvasPointerDown(e: PointerEvent) {
@@ -1582,13 +1722,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
 
   function onCanvasDblClick() {
     if (!exploreActive || getPhoneProgress() > 0.05) return;
-    if (document.pointerLockElement !== domElement && domElement.requestPointerLock) {
-      try {
-        domElement.requestPointerLock();
-      } catch {
-        // Ignore pointer lock errors in restricted iframes
-      }
-    }
+    setFreeLook(true);
   }
 
   function onWindowPointerMove(e: PointerEvent) {
@@ -1596,6 +1730,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     if (getPhoneProgress() > 0.05) {
       exploreDragging = false;
       exploreDragPointerId = null;
+      if (freeLookEnabled) setFreeLook(false);
       return;
     }
     if (document.pointerLockElement === domElement) {
@@ -1605,6 +1740,19 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
       if (Math.abs(mx) > 90 || Math.abs(my) > 90) return;
       exploreTargetYaw -= mx * 0.0022;
       exploreTargetPitch = Math.max(-1.25, Math.min(1.25, exploreTargetPitch - my * 0.002));
+    } else if (freeLookEnabled && !exploreDragging) {
+      if (freeLookLastX === null || freeLookLastY === null) {
+        freeLookLastX = e.clientX;
+        freeLookLastY = e.clientY;
+        return;
+      }
+      const dx = e.clientX - freeLookLastX;
+      const dy = e.clientY - freeLookLastY;
+      freeLookLastX = e.clientX;
+      freeLookLastY = e.clientY;
+      if (Math.abs(dx) > 140 || Math.abs(dy) > 140) return;
+      exploreTargetYaw -= dx * 0.0042;
+      exploreTargetPitch = Math.max(-1.25, Math.min(1.25, exploreTargetPitch - dy * 0.0038));
     } else if (
       exploreDragging &&
       (exploreDragPointerId === null || e.pointerId === exploreDragPointerId)
@@ -1624,7 +1772,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     if (exploreDragPointerId !== null && e.pointerId !== exploreDragPointerId) return;
     exploreDragging = false;
     exploreDragPointerId = null;
-    domElement.style.cursor = 'grab';
+    syncFreeLookCursor();
   }
 
   document.addEventListener('pointerlockchange', updatePointerLock);
@@ -1647,6 +1795,9 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     setVirtualMove(right: number, forward: number) {
       virtualMoveRight = Math.max(-1, Math.min(1, Number.isFinite(right) ? right : 0));
       virtualMoveFwd = Math.max(-1, Math.min(1, Number.isFinite(forward) ? forward : 0));
+    },
+    toggleFreeLook() {
+      setFreeLook(!freeLookEnabled);
     },
     setActive(enable, skipReturnFly, onExitSyncCamera) {
       const next = !!enable;
@@ -1685,16 +1836,22 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         virtualMoveRight = 0;
         virtualMoveFwd = 0;
 
-        exploreEnterFly = {
-          fromPos: curPos,
-          toPos: explorePos.clone(),
-          fromQuat,
-          toQuat,
-          toYaw: startYaw,
-          t: 0.0,
-          dur: 0.72,
-          skipFirstStep: true,
-        };
+        if (skipReturnFly) {
+          exploreEnterFly = null;
+          camera.position.copy(explorePos);
+          camera.quaternion.copy(toQuat);
+        } else {
+          exploreEnterFly = {
+            fromPos: curPos,
+            toPos: explorePos.clone(),
+            fromQuat,
+            toQuat,
+            toYaw: startYaw,
+            t: 0.0,
+            dur: 0.72,
+            skipFirstStep: true,
+          };
+        }
         domElement.style.cursor = 'grab';
       } else {
         exploreEnterFly = null;
@@ -1703,6 +1860,10 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         });
         exploreDragging = false;
         exploreDragPointerId = null;
+        freeLookEnabled = false;
+        freeLookLastX = null;
+        freeLookLastY = null;
+        wasPointerLocked = false;
         virtualMoveRight = 0;
         virtualMoveFwd = 0;
         if (document.pointerLockElement === domElement && document.exitPointerLock) {
@@ -1725,6 +1886,9 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
       if (!exploreActive) {
         if (mitaBodyGroup.visible) mitaBodyGroup.visible = false;
         return;
+      }
+      if (freeLookEnabled && getPhoneProgress() > 0.05) {
+        setFreeLook(false);
       }
       const step = Math.min(dt || 0.016, 0.035);
 
@@ -1754,7 +1918,6 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
             headRig.chest.quaternion.copy(headRig.savedChestQ);
           }
           updateRaidenLocomotion(step, 0, 0, 1, 0, 0);
-          mitaBodyGroup.updateMatrixWorld(true);
           updateHeadRig(step, explorePitch, 0, 0, 0, 0);
           updateRaidenBraidGravity(0, 0, 0);
           updateSkirtRig(step, 0, 0, 0, 0, 0);
@@ -1878,11 +2041,11 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
       const targetHeadYaw = headRelYaw - mitaDiagYawOff + turnLeadYaw;
       const targetHeadRoll = (headRelYaw * 0.12 + turnLeadYaw * 0.14) - normRight * 0.045;
 
-      mitaBodyGroup.updateMatrixWorld(true);
+      // mitaBodyGroup.updateMatrixWorld(true) already ran inside updateRaidenLocomotion,
+      // and updateHeadRig / updateRaidenBraidGravity update their bone chains via updateBoneMatrixFast
       updateHeadRig(step, explorePitch, targetHeadYaw, targetHeadRoll, walkBobPhase, walkBobAmp);
       updateRaidenBraidGravity(walkBobPhase, walkBobAmp, smoothYawVel);
       updateSkirtRig(step, normFwd, normRight, smoothYawVel, walkBobPhase, walkBobAmp);
-      if (mitaRoot) mitaRoot.updateMatrixWorld(true);
       updateBlink(step);
     },
     onBeforeMirrorRender() {

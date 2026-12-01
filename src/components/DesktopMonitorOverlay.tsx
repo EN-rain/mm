@@ -42,6 +42,28 @@ const TypeDuelApp = lazy(() =>
   import('./desktop/TypeDuelApp').then((m) => ({ default: m.TypeDuelApp })),
 );
 
+const prewarmedOverlayImages: HTMLImageElement[] = [];
+let overlayAssetsPrewarmed = false;
+
+/**
+ * Decodes desktop wallpaper and all app icon bitmaps in idle background so revealing
+ * the HTML DesktopMonitorOverlay never incurs an image-decode frame hitch.
+ */
+export function prewarmDesktopOverlayAssets(): void {
+  if (overlayAssetsPrewarmed || typeof Image === 'undefined') return;
+  overlayAssetsPrewarmed = true;
+  const urls = [DESKTOP_WALLPAPER_URL, ...DESKTOP_APPS.map((app) => app.iconSrc)];
+  for (let i = 0; i < urls.length; i++) {
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = urls[i];
+    if (typeof img.decode === 'function') {
+      img.decode().catch(() => undefined);
+    }
+    prewarmedOverlayImages.push(img);
+  }
+}
+
 interface DesktopMonitorOverlayProps {
   rect: MonitorViewportRect | null;
   activeAppId: DesktopAppId | null;
@@ -128,13 +150,6 @@ export function DesktopMonitorOverlay({
   const [minimized, setMinimized] = useState(false);
   const [isEntered, setIsEntered] = useState(false);
   const [clockText, setClockText] = useState('');
-  const [bootProgress, setBootProgress] = useState(() => {
-    if (pcPowerState === 'on') return 1;
-    if (pcPowerState === 'booting' && pcBootStartedAt !== null) {
-      return Math.min(1, Math.max(0, (performance.now() - pcBootStartedAt) / MONITOR_BOOT_DURATION_MS));
-    }
-    return 0;
-  });
   const [taskbarMenu, setTaskbarMenu] = useState<{
     appId: DesktopAppId;
     left: number;
@@ -224,31 +239,6 @@ export function DesktopMonitorOverlay({
     }
   }, [activeAppId]);
 
-  // Synchronize HTML boot curtain progress with 3D monitorOS boot timestamp
-  useEffect(() => {
-    if (pcPowerState === 'on') {
-      setBootProgress(1);
-      return;
-    }
-    if (pcPowerState === 'off' || pcBootStartedAt === null) {
-      setBootProgress(0);
-      return;
-    }
-    let rafId = 0;
-    const step = () => {
-      const p = Math.min(
-        1,
-        Math.max(0, (performance.now() - pcBootStartedAt) / MONITOR_BOOT_DURATION_MS),
-      );
-      setBootProgress(p);
-      if (p < 1) {
-        rafId = requestAnimationFrame(step);
-      }
-    };
-    step();
-    return () => cancelAnimationFrame(rafId);
-  }, [pcPowerState, pcBootStartedAt]);
-
   const activeApp = activeAppId
     ? (DESKTOP_APPS.find((app) => app.id === activeAppId) ?? null)
     : null;
@@ -324,29 +314,14 @@ export function DesktopMonitorOverlay({
   };
 
   const isBootingOrOff = pcPowerState !== 'on';
-  const bootFadeAlpha =
-    pcPowerState === 'off'
-      ? 1
-      : pcPowerState === 'booting'
-        ? bootProgress < 0.86
-          ? 1
-          : Math.max(0, 1 - (bootProgress - 0.86) / 0.14)
-        : 0;
-  const bootSpinnerDots = [0, 1, 2, 3, 4].map((i) => {
-    const raw = bootProgress * 2.25 - i * 0.085;
-    if (raw < 0) return null;
-    const frac = raw - Math.floor(raw);
-    const eased =
-      frac < 0.5 ? 4 * frac * frac * frac : 1 - Math.pow(-2 * frac + 2, 3) / 2;
-    const angle = -Math.PI * 0.5 + (0.28 * frac + 0.72 * eased) * Math.PI * 2;
-    return {
-      x: Math.cos(angle) * 14,
-      y: Math.sin(angle) * 14,
-      opacity: 0.95 - i * 0.12,
-    };
-  });
-  const showWelcomeText = bootProgress >= 0.72;
-  const welcomeAlpha = showWelcomeText ? Math.min(1, (bootProgress - 0.72) / 0.14) : 0;
+  const bootElapsedMs =
+    pcPowerState === 'booting' && pcBootStartedAt !== null
+      ? Math.min(MONITOR_BOOT_DURATION_MS, Math.max(0, performance.now() - pcBootStartedAt))
+      : 0;
+  const bootOrbitPeriodMs = Math.round(MONITOR_BOOT_DURATION_MS / 2.25);
+  const bootDotStepMs = MONITOR_BOOT_DURATION_MS * (0.085 / 2.25);
+  const bootWelcomeDelayMs = Math.round(MONITOR_BOOT_DURATION_MS * 0.72 - bootElapsedMs);
+  const bootWelcomeDurationMs = Math.round(MONITOR_BOOT_DURATION_MS * 0.14);
 
   const isOverlayInteractive =
     visible && rect !== null && rect.width >= 120 && rect.height >= 80;
@@ -359,6 +334,7 @@ export function DesktopMonitorOverlay({
         width: rect ? `${rect.width}px` : '0px',
         height: rect ? `${rect.height}px` : '0px',
         opacity: isOverlayInteractive ? 1 : 0,
+        visibility: isOverlayInteractive ? 'visible' : 'hidden',
         pointerEvents: isOverlayInteractive ? 'auto' : 'none',
       }}
       className="fixed z-20 overflow-clip bg-transparent font-sans text-zinc-100 select-none"
@@ -868,11 +844,17 @@ export function DesktopMonitorOverlay({
           </div>
         </div>
 
-        {/* 5. Standard OS Boot Curtain (blocks icon/window interaction until boot finishes) */}
+        {/* 5. Standard OS Boot Curtain (GPU-composited CSS timeline, blocks interaction until boot finishes) */}
         {isBootingOrOff && (
           <div
             aria-label="System booting"
-            style={{ opacity: bootFadeAlpha }}
+            style={
+              pcPowerState === 'booting'
+                ? {
+                    animation: `monitorBootCurtainFade ${MONITOR_BOOT_DURATION_MS}ms linear -${Math.round(bootElapsedMs)}ms 1 forwards`,
+                  }
+                : { opacity: 1 }
+            }
             onPointerDown={(e) => e.stopPropagation()}
             onPointerUp={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
@@ -890,25 +872,30 @@ export function DesktopMonitorOverlay({
 
                 {/* Windows/Linux-style orbiting dots loader */}
                 <div className="relative mt-[32px] h-[34px] w-[34px]">
-                  {bootSpinnerDots.map((dot, idx) =>
-                    dot ? (
+                  {[0, 1, 2, 3, 4].map((idx) => (
+                    <span
+                      key={idx}
+                      style={{ opacity: 0.95 - idx * 0.12 }}
+                      className="pointer-events-none absolute inset-0"
+                    >
                       <span
-                        key={idx}
                         style={{
-                          transform: `translate(${dot.x}px, ${dot.y}px)`,
-                          opacity: dot.opacity,
+                          opacity: 0,
+                          animation: `monitorBootDotOrbit ${bootOrbitPeriodMs}ms cubic-bezier(0.55, 0.08, 0.45, 0.92) ${Math.round(idx * bootDotStepMs - bootElapsedMs)}ms infinite`,
                         }}
-                        className="absolute top-1/2 left-1/2 -mt-[2.4px] -ml-[2.4px] h-[4.8px] w-[4.8px] rounded-full bg-zinc-100"
+                        className="monitor-boot-dot absolute top-1/2 left-1/2 -mt-[2.4px] -ml-[2.4px] h-[4.8px] w-[4.8px] rounded-full bg-zinc-100"
                       />
-                    ) : null,
-                  )}
+                    </span>
+                  ))}
                 </div>
 
                 <div
-                  style={{ opacity: welcomeAlpha }}
+                  style={{
+                    animation: `monitorBootWelcomeIn ${bootWelcomeDurationMs}ms ease-out ${bootWelcomeDelayMs}ms both`,
+                  }}
                   className="mt-4 h-4 text-[12px] font-medium text-zinc-400"
                 >
-                  {showWelcomeText ? 'Welcome' : ''}
+                  Welcome
                 </div>
               </div>
             )}

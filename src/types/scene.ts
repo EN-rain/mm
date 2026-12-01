@@ -19,6 +19,11 @@ export interface CertificatePreviewItem {
   src: string;
 }
 
+export interface BookPageState {
+  page: number;
+  totalPages: number;
+}
+
 export interface PerfMetrics {
   fps: number;
   cpu: number;
@@ -36,6 +41,7 @@ export interface SceneCallbacks {
   onMonitorPowerChange?: (state: MonitorPowerState, bootStartedAtMs: number | null) => void;
   onOpenDesktopApp: (appId: DesktopAppId) => void;
   onSectionChange: (section: 'about' | 'works' | null) => void;
+  onBookPageChange?: (state: BookPageState) => void;
   onSelectCertificate: (cert: CertificatePreviewItem, allCerts: CertificatePreviewItem[]) => void;
   onWebGLError?: (reason: string | null) => void;
   onPerfUpdate?: (metrics: PerfMetrics) => void;
@@ -58,6 +64,7 @@ export interface DesktopSyncedState {
 export interface BedroomSceneHandle {
   focusAboutBook: () => void;
   focusWorksDesktop: () => void;
+  turnBookPage: (direction: 'next' | 'prev') => boolean;
   setActiveDesktopApp: (appId: DesktopAppId | null) => void;
   syncDesktopState: (state: DesktopSyncedState) => void;
   setPhoneContactsOpen: (isOpen: boolean) => void;
@@ -65,7 +72,9 @@ export interface BedroomSceneHandle {
   showPhoneToast: (message: string) => void;
   setExploreMode: (enable: boolean, skipReturnFly?: boolean) => void;
   setExploreMoveInput: (right: number, forward: number) => void;
+  toggleExploreFreeLook: () => void;
   isExploreMode: () => boolean;
+  setOccluded: (occluded: boolean) => void;
   resetCamera: () => void;
 }
 

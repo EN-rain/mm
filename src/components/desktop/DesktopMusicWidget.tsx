@@ -42,12 +42,13 @@ export function DesktopMusicWidget() {
         right: '24px',
         bottom: '18px',
         width: '248px',
+        height: '184px',
       }}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
-      className="absolute z-10 rounded-xl border border-white/12 bg-[#141821]/92 px-3.5 py-3 text-zinc-100 shadow-[0_14px_32px_rgba(0,0,0,0.45)] backdrop-blur-md select-none"
+      className="absolute z-10 box-border rounded-xl border border-white/12 bg-[#141821]/[0.95] px-3.5 py-3 text-zinc-100 shadow-[0_14px_32px_rgba(0,0,0,0.45)] select-none"
     >
       {/* Track header */}
       <div className="flex items-center gap-3">

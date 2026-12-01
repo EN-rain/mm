@@ -1,12 +1,27 @@
-import { memo } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type { PerfMetrics } from '../types/scene';
 
+export type PerfMetricsSubscribe = (listener: (metrics: PerfMetrics) => void) => () => void;
+
 interface PerfHudProps {
-  metrics: PerfMetrics;
+  subscribe: PerfMetricsSubscribe;
   visible: boolean;
 }
 
-export const PerfHud = memo(function PerfHud({ metrics, visible }: PerfHudProps) {
+const INITIAL_METRICS: PerfMetrics = {
+  fps: 60,
+  cpu: 0,
+  frameMs: 16.7,
+};
+
+export const PerfHud = memo(function PerfHud({ subscribe, visible }: PerfHudProps) {
+  const [metrics, setMetrics] = useState<PerfMetrics>(INITIAL_METRICS);
+
+  useEffect(() => {
+    if (!visible) return;
+    return subscribe(setMetrics);
+  }, [subscribe, visible]);
+
   if (!visible) return null;
 
   const fpsColor =

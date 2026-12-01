@@ -242,6 +242,7 @@ async function startServer() {
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
+    const { applySeoToHtml, getSeoRouteByPath } = await import('./src/seo/routes');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -249,26 +250,136 @@ async function startServer() {
       },
       appType: 'spa',
     });
+
+    app.use(async (req: Request, res: Response, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      const accept = req.headers.accept || '';
+      if (!accept.includes('text/html') && accept !== '*/*' && accept !== '') {
+        next();
+        return;
+      }
+      const route = getSeoRouteByPath(req.path);
+      if (!route || route.path === '/') {
+        next();
+        return;
+      }
+      try {
+        const rawHtml = await fs.readFile(path.resolve(__dirname, 'index.html'), 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, applySeoToHtml(rawHtml, route));
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').end(transformed);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
+    const distPrefix = distDir.endsWith(path.sep) ? distDir : `${distDir}${path.sep}`;
+    const compressedExistsCache = new Map<string, boolean>();
+
+    const fileExistsCached = async (absPath: string): Promise<boolean> => {
+      const cached = compressedExistsCache.get(absPath);
+      if (cached !== undefined) return cached;
+      try {
+        await fs.access(absPath);
+        compressedExistsCache.set(absPath, true);
+        return true;
+      } catch {
+        compressedExistsCache.set(absPath, false);
+        return false;
+      }
+    };
+
+    const setStaticCacheHeaders = (res: Response, filePath: string) => {
+      if (filePath.endsWith('.html')) {
+        res.setHeader('Cache-Control', 'no-cache');
+      } else if (/[.-][A-Za-z0-9_-]{8,}\.(js|css)$/.test(filePath)) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else if (/\.(glb|gltf|webp|png|jpg|jpeg|svg|woff2|mp3|ogg|wav)$/i.test(filePath)) {
+        res.setHeader('Cache-Control', 'public, max-age=604800');
+      }
+    };
+
+    const sendMaybeCompressed = async (
+      req: Request,
+      res: Response,
+      originalPath: string,
+    ): Promise<boolean> => {
+      const acceptEncoding = String(req.headers['accept-encoding'] || '');
+      const candidates: Array<{ ext: '.br' | '.gz'; encoding: 'br' | 'gzip' }> = [];
+      if (/\bbr\b/i.test(acceptEncoding)) candidates.push({ ext: '.br', encoding: 'br' });
+      if (/\bgzip\b/i.test(acceptEncoding)) candidates.push({ ext: '.gz', encoding: 'gzip' });
+
+      for (const candidate of candidates) {
+        const compressedPath = `${originalPath}${candidate.ext}`;
+        if (await fileExistsCached(compressedPath)) {
+          res.setHeader('Content-Encoding', candidate.encoding);
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.type(originalPath);
+          setStaticCacheHeaders(res, originalPath);
+          res.sendFile(compressedPath);
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // Serve pre-compressed .br / .gz assets when available before falling back to express.static
+    app.use(async (req: Request, res: Response, next) => {
+      if ((req.method !== 'GET' && req.method !== 'HEAD') || req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      let decodedPath: string;
+      try {
+        decodedPath = decodeURIComponent(req.path);
+      } catch {
+        next();
+        return;
+      }
+      if (!decodedPath.includes('.') || decodedPath.endsWith('.br') || decodedPath.endsWith('.gz')) {
+        next();
+        return;
+      }
+      const absTarget = path.resolve(distDir, decodedPath.replace(/^\/+/, ''));
+      if (!absTarget.startsWith(distPrefix)) {
+        next();
+        return;
+      }
+      if (await sendMaybeCompressed(req, res, absTarget)) {
+        return;
+      }
+      next();
+    });
+
     app.use(
       express.static(distDir, {
         index: false,
         setHeaders(res, filePath) {
-          if (filePath.endsWith('.html')) {
-            res.setHeader('Cache-Control', 'no-cache');
-          } else if (/[.-][A-Za-z0-9_-]{8,}\.(js|css)$/.test(filePath)) {
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          } else if (/\.(glb|gltf|webp|png|jpg|jpeg|svg|woff2|mp3|ogg|wav)$/i.test(filePath)) {
-            res.setHeader('Cache-Control', 'public, max-age=604800');
-          }
+          setStaticCacheHeaders(res, filePath);
         },
       }),
     );
-    app.get('/{*splat}', (_req: Request, res: Response) => {
+
+    app.get('/{*splat}', async (req: Request, res: Response) => {
+      const cleanPath = req.path.replace(/^\/+|\/+$/g, '').toLowerCase();
+      let htmlPath = path.join(distDir, 'index.html');
+      if (cleanPath && !cleanPath.includes('..') && !cleanPath.includes('.')) {
+        const prerenderedPath = path.join(distDir, cleanPath, 'index.html');
+        if (await fileExistsCached(prerenderedPath)) {
+          htmlPath = prerenderedPath;
+        }
+      }
+      if (await sendMaybeCompressed(req, res, htmlPath)) {
+        return;
+      }
       res.setHeader('Cache-Control', 'no-cache');
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.sendFile(htmlPath);
     });
   }
 

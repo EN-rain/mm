@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { MeshNormalEntry } from '../types/scene';
 import { linearHex } from './colorUtils';
 import { createWoodGrainTexture } from './cornerPropsRig';
+import { createGltfLoader } from './gltfLoaderFactory';
 
 export interface KotatsuBounds {
   centerX: number;
@@ -15,6 +15,7 @@ export interface KotatsuBounds {
 
 export interface KotatsuRigController {
   group: THREE.Group;
+  loadTeacup: (loadingManager?: THREE.LoadingManager) => void;
   update: (nowSec: number) => void;
   dispose: () => void;
 }
@@ -27,7 +28,9 @@ interface KotatsuRigOptions {
   normalMatDouble: THREE.MeshNormalMaterial;
   meshEntries: MeshNormalEntry[];
   onAssetLoaded?: () => void;
+  onTeacupLoaded?: (root: THREE.Object3D) => void;
   loadingManager?: THREE.LoadingManager;
+  deferTeacup?: boolean;
 }
 
 const KOTATSU_GLB_URL = '/assets/models/kotatsu.glb';
@@ -249,7 +252,9 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
     normalMatDouble,
     meshEntries,
     onAssetLoaded,
+    onTeacupLoaded,
     loadingManager,
+    deferTeacup = false,
   } = opts;
   const { centerX, topY, centerZ, widthX, depthZ, floorY } = bounds;
 
@@ -280,7 +285,7 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
   const halfW = topW * 0.5;
   const halfD = topD * 0.5;
 
-  const loader = new GLTFLoader(loadingManager);
+  const loader = createGltfLoader(loadingManager);
 
   // 1. Load real cloth-simulated Japanese Kotatsu + fitted square floor mat GLB asset
   loader.load(
@@ -380,7 +385,10 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
             color: linearHex(tint),
             emissive: linearHex(emissive),
             emissiveIntensity,
-            side: lower.includes('manto') ? THREE.DoubleSide : THREE.FrontSide,
+            side:
+              lower.includes('manto') || lower.includes('alfombra')
+                ? THREE.DoubleSide
+                : THREE.FrontSide,
           });
           raw.dispose();
           disposables.push(lambert);
@@ -394,9 +402,13 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
       });
 
       if (found.alfombra) {
-        // Enlarge square floor mat (~1.67m × 1.66m, larger than the old 1.50m circular mat)
-        // in horizontal X/Z (local X/Y due to FBX -90deg X parent) while keeping thickness 1.0x
-        found.alfombra.scale.set(1.26, 1.26, 1.0);
+        // Multiply (never overwrite!) Alfombra_Alfombra_0's native 66.17 FBX scale so the
+        // square kotatsu mattress/floor mat spans ~1.67m × 1.66m horizontally and has a plush
+        // ~1.2cm padded shikibuton profile strictly beneath Manto (bottom y=0.4844) with zero clipping.
+        found.alfombra.scale.x *= 1.26;
+        found.alfombra.scale.y *= 1.26;
+        found.alfombra.scale.z *= 1.78;
+        found.alfombra.position.z = 0.465;
       }
 
       root.updateMatrixWorld(true);
@@ -452,8 +464,9 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
         obj.matrixAutoUpdate = false;
         const m = obj as THREE.Mesh;
         if (m.isMesh && m.visible) {
-          const isBlanket = m.name.toLowerCase().includes('manto');
-          registerSolidMesh(m, isBlanket);
+          const lower = m.name.toLowerCase();
+          const isDouble = lower.includes('manto') || lower.includes('alfombra');
+          registerSolidMesh(m, isDouble);
         }
       });
 
@@ -480,68 +493,81 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
   cupAnchor.position.set(cupX, tableHeight, cupZ);
   group.add(cupAnchor);
 
-  loader.load(
-    TEACUP_GLB_URL,
-    (gltf) => {
-      if (disposed) return;
-      const cupRoot = gltf.scene;
-      cupRoot.name = 'kotatsu_teacup_glb';
+  let teacupLoadStarted = false;
+  let teacupReady = false;
 
-      cupRoot.traverse((obj) => {
-        const m = obj as THREE.Mesh;
-        if (!m.isMesh) return;
-        const srcMats = Array.isArray(m.material) ? m.material : [m.material];
-        const nextMats = srcMats.map((raw) => {
-          const std = raw as THREE.MeshStandardMaterial;
-          const map = std.map ?? null;
-          if (map) {
-            map.colorSpace = THREE.SRGBColorSpace;
-            map.anisotropy = Math.min(maxAniso, 4);
-            disposables.push(map);
-          }
-          const lambert = new THREE.MeshLambertMaterial({
-            map,
-            color: linearHex(0xffffff),
-            side: THREE.DoubleSide,
+  const loadTeacup = (cupManager?: THREE.LoadingManager) => {
+    if (teacupLoadStarted || disposed) return;
+    teacupLoadStarted = true;
+    const cupLoader = createGltfLoader(cupManager);
+    cupLoader.load(
+      TEACUP_GLB_URL,
+      (gltf) => {
+        if (disposed) return;
+        const cupRoot = gltf.scene;
+        cupRoot.name = 'kotatsu_teacup_glb';
+
+        cupRoot.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (!m.isMesh) return;
+          const srcMats = Array.isArray(m.material) ? m.material : [m.material];
+          const nextMats = srcMats.map((raw) => {
+            const std = raw as THREE.MeshStandardMaterial;
+            const map = std.map ?? null;
+            if (map) {
+              map.colorSpace = THREE.SRGBColorSpace;
+              map.anisotropy = Math.min(maxAniso, 4);
+              disposables.push(map);
+            }
+            const lambert = new THREE.MeshLambertMaterial({
+              map,
+              color: linearHex(0xffffff),
+              side: THREE.DoubleSide,
+            });
+            raw.dispose();
+            disposables.push(lambert);
+            return lambert;
           });
-          raw.dispose();
-          disposables.push(lambert);
-          return lambert;
+          m.material = Array.isArray(m.material) ? nextMats : nextMats[0];
+          m.castShadow = true;
+          m.receiveShadow = true;
+          disposables.push(m.geometry);
         });
-        m.material = Array.isArray(m.material) ? nextMats : nextMats[0];
-        m.castShadow = true;
-        m.receiveShadow = true;
-        disposables.push(m.geometry);
-      });
 
-      cupRoot.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(cupRoot);
-      const size = new THREE.Vector3();
-      const center = new THREE.Vector3();
-      box.getSize(size);
-      box.getCenter(center);
+        cupRoot.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(cupRoot);
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
 
-      const scale = cupHeightTarget / Math.max(0.001, size.y);
-      cupRoot.scale.setScalar(scale);
-      cupRoot.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
-      cupAnchor.add(cupRoot);
-      cupRoot.updateMatrixWorld(true);
+        const scale = cupHeightTarget / Math.max(0.001, size.y);
+        cupRoot.scale.setScalar(scale);
+        cupRoot.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+        cupAnchor.add(cupRoot);
+        cupRoot.updateMatrixWorld(true);
 
-      cupRoot.traverse((obj) => {
-        obj.matrixAutoUpdate = false;
-        const m = obj as THREE.Mesh;
-        if (m.isMesh && m.visible) {
-          registerSolidMesh(m, true);
+        cupRoot.traverse((obj) => {
+          obj.matrixAutoUpdate = false;
+          const m = obj as THREE.Mesh;
+          if (m.isMesh && m.visible) {
+            registerSolidMesh(m, true);
+          }
+        });
+
+        teacupReady = true;
+        for (let i = 0; i < steamWisps.length; i++) {
+          steamWisps[i].mesh.visible = true;
         }
-      });
-
-      onAssetLoaded?.();
-    },
-    undefined,
-    (err) => {
-      console.error('Failed to load teacup.glb:', err);
-    },
-  );
+        onTeacupLoaded?.(cupRoot);
+        onAssetLoaded?.();
+      },
+      undefined,
+      (err) => {
+        console.error('Failed to load teacup.glb:', err);
+      },
+    );
+  };
 
   // Animated translucent rising steam wisps floating gently above the teacup
   const steamTex = createSteamWispTexture();
@@ -562,6 +588,7 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
     const baseY = cupHeightTarget + 0.028;
     sMesh.position.set(baseX, baseY, baseZ);
     sMesh.rotation.y = i * 1.05;
+    sMesh.visible = false;
     cupAnchor.add(sMesh);
     steamWisps.push({
       mesh: sMesh,
@@ -576,9 +603,15 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
   }
   disposables.push(steamTex, steamGeo);
 
+  if (!deferTeacup) {
+    loadTeacup(loadingManager);
+  }
+
   return {
     group,
+    loadTeacup,
     update(nowSec: number) {
+      if (!teacupReady) return;
       for (let i = 0; i < steamWisps.length; i++) {
         const wisp = steamWisps[i];
         const cycle = (nowSec * wisp.speed + wisp.phase) % 1.0;

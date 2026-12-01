@@ -1,4 +1,5 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Check, Download, HelpCircle } from 'lucide-react';
 
 type SfTab =
   | 'dashboard'
@@ -54,16 +55,86 @@ const INITIAL_ANNOUNCEMENTS: AnnouncementItem[] = [
   { id: 3, title: 'Campus Wi-Fi Maintenance Window — Saturday 02:00 AM', priority: 'Normal', date: 'May 12' },
 ];
 
+function escapeCsvCell(value: string | number): string {
+  const str = String(value);
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+interface StatHelpTooltipProps {
+  metricId: string;
+  label: string;
+  explanation: string;
+  isOpen: boolean;
+  onToggle: (id: string) => void;
+  onOpenHover: (id: string) => void;
+  onCloseHover: () => void;
+  alignClass?: string;
+}
+
+function StatHelpTooltip({
+  metricId,
+  label,
+  explanation,
+  isOpen,
+  onToggle,
+  onOpenHover,
+  onCloseHover,
+  alignClass = 'right-0',
+}: StatHelpTooltipProps) {
+  return (
+    <div
+      className="relative inline-flex shrink-0"
+      onMouseEnter={() => onOpenHover(metricId)}
+      onMouseLeave={onCloseHover}
+    >
+      <button
+        type="button"
+        aria-label={`Explain ${label}`}
+        aria-expanded={isOpen}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggle(metricId);
+        }}
+        onFocus={() => onOpenHover(metricId)}
+        onBlur={onCloseHover}
+        className={`flex h-4 w-4 cursor-pointer items-center justify-center rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0f766e] ${
+          isOpen ? 'text-[#0f766e]' : 'text-[#94a3b8] hover:text-[#475569]'
+        }`}
+      >
+        <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+
+      {isOpen && (
+        <div
+          role="tooltip"
+          className={`absolute top-full z-30 mt-1.5 w-52 rounded-lg border border-[#cbd5e1] bg-[#0f172a] px-2.5 py-2 text-[11px] leading-relaxed font-normal text-[#f8fafc] shadow-lg ${alignClass}`}
+        >
+          <p className="font-semibold text-white">{label}</p>
+          <p className="mt-0.5 text-[#cbd5e1]">{explanation}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function StudentFlowApp() {
   const [tab, setTab] = useState<SfTab>('dashboard');
   const [students, setStudents] = useState<StudentRecord[]>(INITIAL_STUDENTS);
   const [studentQuery, setStudentQuery] = useState('');
+  const [selectedStudentIds, setSelectedStudentIds] = useState<number[]>([]);
+  const [batchFeedback, setBatchFeedback] = useState<string | null>(null);
+  const [openStatTooltipId, setOpenStatTooltipId] = useState<string | null>(null);
+  const [pinnedStatTooltipId, setPinnedStatTooltipId] = useState<string | null>(null);
   const [newStudentName, setNewStudentName] = useState('');
   const [newStudentSection, setNewStudentSection] = useState('BSCS-3A');
   const [assignments, setAssignments] = useState(INITIAL_ASSIGNMENTS);
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>(INITIAL_ANNOUNCEMENTS);
   const [newNoticeTitle, setNewNoticeTitle] = useState('');
   const [newNoticePriority, setNewNoticePriority] = useState<AnnouncementItem['priority']>('Important');
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
 
   const absentToday = useMemo(
     () => students.filter((s) => s.attendance === 'Absent').length,
@@ -81,6 +152,106 @@ export function StudentFlowApp() {
       `${s.studentNo} ${s.name} ${s.section}`.toLowerCase().includes(q),
     );
   }, [students, studentQuery]);
+
+  const selectedIdSet = useMemo(() => new Set(selectedStudentIds), [selectedStudentIds]);
+  const selectedStudents = useMemo(
+    () => students.filter((s) => selectedIdSet.has(s.id)),
+    [students, selectedIdSet],
+  );
+  const visibleSelectedCount = useMemo(
+    () => visibleStudents.filter((s) => selectedIdSet.has(s.id)).length,
+    [visibleStudents, selectedIdSet],
+  );
+  const allVisibleSelected =
+    visibleStudents.length > 0 && visibleSelectedCount === visibleStudents.length;
+  const someVisibleSelected =
+    visibleSelectedCount > 0 && visibleSelectedCount < visibleStudents.length;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  useEffect(() => {
+    if (!batchFeedback) return;
+    const timer = window.setTimeout(() => setBatchFeedback(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [batchFeedback]);
+
+  useEffect(() => {
+    if (!pinnedStatTooltipId) return;
+    const handleOutsideClick = () => {
+      setPinnedStatTooltipId(null);
+      setOpenStatTooltipId(null);
+    };
+    window.addEventListener('click', handleOutsideClick);
+    return () => window.removeEventListener('click', handleOutsideClick);
+  }, [pinnedStatTooltipId]);
+
+  const toggleStudentSelected = (id: number) => {
+    setSelectedStudentIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const toggleSelectAllVisible = () => {
+    const visibleIds = visibleStudents.map((s) => s.id);
+    if (visibleIds.length === 0) return;
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleIds);
+      setSelectedStudentIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedStudentIds((prev) => {
+        const merged = new Set(prev);
+        for (let i = 0; i < visibleIds.length; i++) {
+          merged.add(visibleIds[i]);
+        }
+        return Array.from(merged);
+      });
+    }
+  };
+
+  const handleBatchMarkPresent = () => {
+    if (selectedIdSet.size === 0) return;
+    const count = selectedStudents.length;
+    setStudents((prev) =>
+      prev.map((s) => (selectedIdSet.has(s.id) ? { ...s, attendance: 'Present' } : s)),
+    );
+    setBatchFeedback(
+      `Updated ${count} ${count === 1 ? 'student' : 'students'} to Present.`,
+    );
+  };
+
+  const handleExportSelected = () => {
+    if (selectedStudents.length === 0) return;
+    const header = ['Student ID', 'Name', 'Section', 'Status', 'Midterm', 'Final', 'Average'];
+    const rows = selectedStudents.map((s) => {
+      const avg = ((s.midterm + s.final) / 2).toFixed(1);
+      return [s.studentNo, s.name, s.section, s.attendance, s.midterm, s.final, `${avg}%`]
+        .map(escapeCsvCell)
+        .join(',');
+    });
+    const csv = [header.join(','), ...rows].join('\n');
+    try {
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'studentflow-selected-students.csv';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      // Fallback safely if Blob URL downloads are restricted in sandboxed context
+    }
+    setBatchFeedback(
+      `Exported ${selectedStudents.length} selected ${
+        selectedStudents.length === 1 ? 'student' : 'students'
+      } to CSV.`,
+    );
+  };
 
   const handleAddStudent = (e: FormEvent) => {
     e.preventDefault();
@@ -117,6 +288,28 @@ export function StudentFlowApp() {
       ...prev,
     ]);
     setNewNoticeTitle('');
+  };
+
+  const activeStatTooltipId = pinnedStatTooltipId ?? openStatTooltipId;
+
+  const handleToggleStatTooltip = (id: string) => {
+    setPinnedStatTooltipId((prev) => {
+      const next = prev === id ? null : id;
+      setOpenStatTooltipId(next);
+      return next;
+    });
+  };
+
+  const handleHoverStatTooltip = (id: string) => {
+    if (!pinnedStatTooltipId) {
+      setOpenStatTooltipId(id);
+    }
+  };
+
+  const handleLeaveStatTooltip = () => {
+    if (!pinnedStatTooltipId) {
+      setOpenStatTooltipId(null);
+    }
   };
 
   return (
@@ -175,29 +368,93 @@ export function StudentFlowApp() {
 
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <div className="rounded-xl border border-[#cbd5e1] bg-white p-3.5">
-                  <div className="text-[11px] font-medium text-[#64748b]">Total Students</div>
-                  <div className="mt-1 text-2xl font-bold text-[#0f172a]">{students.length}</div>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-medium text-[#64748b]">Total Students</span>
+                    <StatHelpTooltip
+                      metricId="total-students"
+                      label="Total Students"
+                      explanation="Active learners currently enrolled across all sections in the Student directory."
+                      isOpen={activeStatTooltipId === 'total-students'}
+                      onToggle={handleToggleStatTooltip}
+                      onOpenHover={handleHoverStatTooltip}
+                      onCloseHover={handleLeaveStatTooltip}
+                      alignClass="left-0"
+                    />
+                  </div>
+                  <div className="mt-1 text-2xl font-bold text-[#0f172a] tabular-nums">
+                    {students.length}
+                  </div>
                 </div>
                 <div className="rounded-xl border border-[#cbd5e1] bg-white p-3.5">
-                  <div className="text-[11px] font-medium text-[#64748b]">Total Classes</div>
-                  <div className="mt-1 text-2xl font-bold text-[#1e293b]">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-medium text-[#64748b]">Total Classes</span>
+                    <StatHelpTooltip
+                      metricId="total-classes"
+                      label="Total Classes"
+                      explanation="Active lecture and lab courses scheduled for the current semester."
+                      isOpen={activeStatTooltipId === 'total-classes'}
+                      onToggle={handleToggleStatTooltip}
+                      onOpenHover={handleHoverStatTooltip}
+                      onCloseHover={handleLeaveStatTooltip}
+                      alignClass="right-0 sm:left-0 sm:right-auto"
+                    />
+                  </div>
+                  <div className="mt-1 text-2xl font-bold text-[#1e293b] tabular-nums">
                     {CLASSES_DATA.length}
                   </div>
                 </div>
                 <div className="rounded-xl border border-[#cbd5e1] bg-white p-3.5">
-                  <div className="text-[11px] font-medium text-[#64748b]">Total Teachers</div>
-                  <div className="mt-1 text-2xl font-bold text-[#0f766e]">12</div>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-medium text-[#64748b]">Total Teachers</span>
+                    <StatHelpTooltip
+                      metricId="total-teachers"
+                      label="Total Teachers"
+                      explanation="Faculty members currently assigned to instruct classes and advise sections."
+                      isOpen={activeStatTooltipId === 'total-teachers'}
+                      onToggle={handleToggleStatTooltip}
+                      onOpenHover={handleHoverStatTooltip}
+                      onCloseHover={handleLeaveStatTooltip}
+                      alignClass="left-0 sm:left-auto sm:right-0"
+                    />
+                  </div>
+                  <div className="mt-1 text-2xl font-bold text-[#0f766e] tabular-nums">12</div>
                 </div>
                 <div className="rounded-xl border border-[#cbd5e1] bg-white p-3.5">
-                  <div className="text-[11px] font-medium text-[#64748b]">Absent Today</div>
-                  <div className="mt-1 text-2xl font-bold text-[#b91c1c]">{absentToday}</div>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-medium text-[#64748b]">Absent Today</span>
+                    <StatHelpTooltip
+                      metricId="absent-today"
+                      label="Absent Today"
+                      explanation="Students marked Absent in today's attendance log. Updates live when attendance changes."
+                      isOpen={activeStatTooltipId === 'absent-today'}
+                      onToggle={handleToggleStatTooltip}
+                      onOpenHover={handleHoverStatTooltip}
+                      onCloseHover={handleLeaveStatTooltip}
+                      alignClass="right-0"
+                    />
+                  </div>
+                  <div className="mt-1 text-2xl font-bold text-[#b91c1c] tabular-nums">
+                    {absentToday}
+                  </div>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-xl border border-[#cbd5e1] bg-white p-4">
-                  <div className="text-[11px] font-medium text-[#64748b]">Pending Assignments</div>
-                  <div className="mt-1 text-2xl font-bold text-[#334155]">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-medium text-[#64748b]">Pending Assignments</span>
+                    <StatHelpTooltip
+                      metricId="pending-assignments"
+                      label="Pending Assignments"
+                      explanation="Open coursework tasks that still require grading or final closure."
+                      isOpen={activeStatTooltipId === 'pending-assignments'}
+                      onToggle={handleToggleStatTooltip}
+                      onOpenHover={handleHoverStatTooltip}
+                      onCloseHover={handleLeaveStatTooltip}
+                      alignClass="left-0 sm:left-auto sm:right-0"
+                    />
+                  </div>
+                  <div className="mt-1 text-2xl font-bold text-[#334155] tabular-nums">
                     {pendingAssignments}
                   </div>
                   <button
@@ -295,10 +552,67 @@ export function StudentFlowApp() {
                 </button>
               </form>
 
+              {(selectedStudents.length > 0 || batchFeedback) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#0f766e]/25 bg-[#0f766e]/[0.06] px-3.5 py-2.5">
+                  <div className="flex items-center gap-2 text-xs text-[#0f172a]">
+                    {selectedStudents.length > 0 && (
+                      <span className="font-semibold tabular-nums">
+                        {selectedStudents.length} selected
+                      </span>
+                    )}
+                    {selectedStudents.length > 0 && batchFeedback && (
+                      <span aria-hidden="true" className="text-[#94a3b8]">·</span>
+                    )}
+                    {batchFeedback && (
+                      <span className="font-medium text-[#0f766e]">{batchFeedback}</span>
+                    )}
+                  </div>
+
+                  {selectedStudents.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleBatchMarkPresent}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-white transition-colors hover:bg-[#115e59]"
+                      >
+                        <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Update Status to Present</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleExportSelected}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#cbd5e1] bg-white px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-[#0f172a] transition-colors hover:bg-[#f1f5f9]"
+                      >
+                        <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Export Selected</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedStudentIds([])}
+                        className="cursor-pointer px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[#64748b] hover:text-[#0f172a]"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="overflow-hidden rounded-xl border border-[#cbd5e1] bg-white">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[#cbd5e1] bg-[#f8fafc] text-[11px] text-[#64748b]">
                     <tr>
+                      <th className="w-9 px-3 py-2">
+                        <input
+                          ref={selectAllRef}
+                          type="checkbox"
+                          checked={allVisibleSelected}
+                          onChange={toggleSelectAllVisible}
+                          disabled={visibleStudents.length === 0}
+                          aria-label="Select all visible students"
+                          className="h-3.5 w-3.5 cursor-pointer rounded border-[#cbd5e1] accent-[#0f766e]"
+                        />
+                      </th>
                       <th className="px-3 py-2">ID</th>
                       <th className="px-3 py-2">Name</th>
                       <th className="px-3 py-2">Section</th>
@@ -306,28 +620,60 @@ export function StudentFlowApp() {
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleStudents.map((s) => (
-                      <tr key={s.id} className="border-b border-[#e2e8f0] last:border-none">
-                        <td className="px-3 py-2 font-mono text-[11px] text-[#64748b]">
-                          {s.studentNo}
-                        </td>
-                        <td className="px-3 py-2 font-semibold">{s.name}</td>
-                        <td className="px-3 py-2">{s.section}</td>
-                        <td className="px-3 py-2">
-                          <span
-                            className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
-                              s.attendance === 'Present'
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : s.attendance === 'Late'
-                                  ? 'bg-amber-50 text-amber-700'
-                                  : 'bg-red-50 text-red-700'
-                            }`}
+                    {visibleStudents.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-3 py-6 text-center text-xs text-[#64748b]">
+                          No students match &ldquo;{studentQuery.trim()}&rdquo;.{' '}
+                          <button
+                            type="button"
+                            onClick={() => setStudentQuery('')}
+                            className="cursor-pointer font-semibold text-[#0f766e] hover:underline"
                           >
-                            {s.attendance}
-                          </span>
+                            Reset search
+                          </button>
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      visibleStudents.map((s) => {
+                        const isChecked = selectedIdSet.has(s.id);
+                        return (
+                          <tr
+                            key={s.id}
+                            className={`border-b border-[#e2e8f0] transition-colors last:border-none ${
+                              isChecked ? 'bg-[#0f766e]/[0.05]' : 'hover:bg-[#f8fafc]'
+                            }`}
+                          >
+                            <td className="px-3 py-2">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleStudentSelected(s.id)}
+                                aria-label={`Select ${s.name}`}
+                                className="h-3.5 w-3.5 cursor-pointer rounded border-[#cbd5e1] accent-[#0f766e]"
+                              />
+                            </td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-[#64748b]">
+                              {s.studentNo}
+                            </td>
+                            <td className="px-3 py-2 font-semibold">{s.name}</td>
+                            <td className="px-3 py-2">{s.section}</td>
+                            <td className="px-3 py-2">
+                              <span
+                                className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                                  s.attendance === 'Present'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : s.attendance === 'Late'
+                                      ? 'bg-amber-50 text-amber-700'
+                                      : 'bg-red-50 text-red-700'
+                                }`}
+                              >
+                                {s.attendance}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
                   </tbody>
                 </table>
               </div>

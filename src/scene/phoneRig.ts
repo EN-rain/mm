@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createGltfLoader } from './gltfLoaderFactory';
 import { linearHex } from './colorUtils';
 import { computePhoneMobileFraming } from './mobileCamera';
 import {
@@ -8,6 +8,7 @@ import {
   copyTextSafely,
   triggerAnchorNavigation,
 } from '../config/contacts';
+import type { MeshNormalEntry } from '../types/scene';
 
 export interface PhoneRigController {
   setOpen: (isOpen: boolean) => void;
@@ -25,11 +26,15 @@ interface PhoneRigOptions {
   camera: THREE.PerspectiveCamera;
   domElement: HTMLCanvasElement;
   maxAniso: number;
+  normalMaskMat?: THREE.Material;
+  meshEntries?: MeshNormalEntry[];
+  normalPassHidden?: THREE.Object3D[];
   onDismiss?: () => void;
   onOpenLetterPrompt?: () => void;
   getBaseFov?: () => number;
   getViewportSize?: () => { width: number; height: number };
   loadingManager?: THREE.LoadingManager;
+  onAssetReady?: (root: THREE.Group) => void;
 }
 
 function pRoundRect(
@@ -58,10 +63,14 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
     camera,
     domElement,
     maxAniso,
+    normalMaskMat,
+    meshEntries,
+    normalPassHidden,
     onOpenLetterPrompt,
     getBaseFov,
     getViewportSize,
     loadingManager,
+    onAssetReady,
   } = opts;
 
   const phoneRigGroup = new THREE.Group();
@@ -95,6 +104,26 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
   const disposableGeos: THREE.BufferGeometry[] = [];
   const disposableMats: THREE.Material[] = [];
   const disposableTexs: THREE.Texture[] = [];
+  const addedNormalEntries: MeshNormalEntry[] = [];
+  const addedNormalHidden: THREE.Object3D[] = [];
+
+  const registerForegroundMaskMesh = (mesh: THREE.Mesh, isArray: boolean, litMats: THREE.Material[]) => {
+    if (!normalMaskMat || !meshEntries) return;
+    const entry: MeshNormalEntry = {
+      mesh,
+      isArray,
+      litMats,
+      normalMats: litMats.map(() => normalMaskMat),
+    };
+    meshEntries.push(entry);
+    addedNormalEntries.push(entry);
+  };
+
+  const registerNormalHiddenObj = (obj: THREE.Object3D) => {
+    if (!normalPassHidden) return;
+    normalPassHidden.push(obj);
+    addedNormalHidden.push(obj);
+  };
 
   function drawPhoneScreen(nowSec: number) {
     const W = LOGICAL_W;
@@ -367,6 +396,31 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
   phoneScreenMesh.layers.set(2);
   phoneRigGroup.layers.set(2);
   phoneRigGroup.add(phoneScreenMesh);
+  registerForegroundMaskMesh(phoneScreenMesh, false, [phoneScreenMat]);
+
+  // Share BackSide inverted-hull outline materials per thickness so Three.js compiles the shader once
+  const outlineMatCache = new Map<string, THREE.MeshBasicMaterial>();
+  const getSharedPhoneOutlineMat = (outlineThickness = 0.0018): THREE.MeshBasicMaterial => {
+    const key = outlineThickness.toFixed(4);
+    let outlineMat = outlineMatCache.get(key);
+    if (!outlineMat) {
+      outlineMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(0x3b1829),
+        side: THREE.BackSide,
+      });
+      outlineMat.customProgramCacheKey = () => `phone_outline_${key}`;
+      outlineMat.onBeforeCompile = (shader) => {
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          transformed += normalize(normal) * ${key};`,
+        );
+      };
+      outlineMatCache.set(key, outlineMat);
+      disposableMats.push(outlineMat);
+    }
+    return outlineMat;
+  };
 
   // Helper: add Layer-2 cel-shaded mesh with matching #3b1829 inverted-hull anime outline
   const addLayer2OutlinedMesh = (
@@ -382,33 +436,28 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
     parent.add(mesh);
     disposableGeos.push(geo);
     disposableMats.push(mat);
+    registerForegroundMaskMesh(mesh, false, [mat]);
 
-    const outlineMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0x3b1829),
-      side: THREE.BackSide,
-    });
-    outlineMat.onBeforeCompile = (shader) => {
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        transformed += normalize(normal) * ${outlineThickness.toFixed(4)};`,
-      );
-    };
-    const outlineMesh = new THREE.Mesh(geo, outlineMat);
+    const outlineMesh = new THREE.Mesh(geo, getSharedPhoneOutlineMat(outlineThickness));
     outlineMesh.layers.set(2);
     outlineMesh.castShadow = false;
     outlineMesh.receiveShadow = false;
     parent.add(outlineMesh);
-    disposableMats.push(outlineMat);
+    registerNormalHiddenObj(outlineMesh);
     return mesh;
   };
 
   // Build Raiden Shogun Smol's iconic flowing right kimono furisode sleeve + dark-indigo wrist guard
-  // aligned along the exact forearm axis of mita_hand_phone.glb so the Contacts arm matches her outfit 1:1
+  // aligned along the exact forearm axis of mita_hand_phone.glb using the 2048x1024 HD upscaled original sleeve texture
   const texLoader = new THREE.TextureLoader(loadingManager);
-  const raidenKimonoTex = texLoader.load('/assets/raiden_kimono_tex.jpg');
+  const raidenKimonoTex = texLoader.load('/assets/raiden_sleeve_hd.webp?v=6');
   raidenKimonoTex.colorSpace = THREE.SRGBColorSpace;
-  raidenKimonoTex.anisotropy = Math.min(maxAniso, 8);
+  raidenKimonoTex.wrapS = THREE.ClampToEdgeWrapping;
+  raidenKimonoTex.wrapT = THREE.ClampToEdgeWrapping;
+  raidenKimonoTex.minFilter = THREE.LinearMipmapLinearFilter;
+  raidenKimonoTex.magFilter = THREE.LinearFilter;
+  raidenKimonoTex.anisotropy = Math.min(maxAniso, 16);
+  disposableTexs.push(raidenKimonoTex);
 
   const buildRaidenRightSleeveGroup = (): THREE.Group => {
     const sleeveGroup = new THREE.Group();
@@ -557,13 +606,10 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
           const vz = p.z + S.z * (ca * rX + ripple) + U.z * (sa * rY);
           positions.push(vx, vy, vz);
 
-          // Map directly onto Raiden's exact right-sleeve panel in public/assets/raiden_kimono_tex.jpg:
-          // vTex = 0.696 is the white scalloped cuff border (at uLen = 0);
-          // vTex = 0.855 is the pale-lilac upper shoulder brocade (at uLen = 1);
-          // uTex sweeps across the lilac-to-violet gradient & gold Electro mitsudomoe swirl (0.015..0.425)!
+          // Exact original right-sleeve UV layout mapped 1:1 onto the 2048x1024 HD upscaled sleeve texture
           const wrapSym = Math.abs(((vRad + 0.25) % 1.0) * 2.0 - 1.0); // 0 at outer visible side, 1 at inner side
-          const uTex = 0.422 - wrapSym * 0.395;
-          const vTex = 0.697 + uLen * 0.156;
+          const uTex = 1.0 - wrapSym;
+          const vTex = uLen;
           uvs.push(uTex, vTex);
         }
       }
@@ -606,6 +652,7 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
     sleeveGroup.add(innerSleeveMesh);
     disposableGeos.push(innerSleeveGeo);
     disposableMats.push(innerLiningMat);
+    registerForegroundMaskMesh(innerSleeveMesh, false, [innerLiningMat]);
 
     // 3. Purple braided kimono cord tie & bow accent along the visible outer side of the sleeve cuff
     const cordMat = new THREE.MeshBasicMaterial({ color: linearHex(0x5c3e96) });
@@ -633,7 +680,7 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
   };
 
   // Load rigged hand + smartphone GLB on Layer 2 (visible to main camera, hidden from planar mirror vCam)
-  const gltfLoader = new GLTFLoader(loadingManager);
+  const gltfLoader = createGltfLoader(loadingManager);
   gltfLoader.load(
     '/assets/mita_hand_phone.glb',
     (hgltf) => {
@@ -664,7 +711,7 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
           const stdMat = mat as THREE.MeshStandardMaterial;
           if (stdMat.map) {
             stdMat.map.colorSpace = THREE.SRGBColorSpace;
-            stdMat.map.anisotropy = Math.min(maxAniso, 8);
+            stdMat.map.anisotropy = Math.min(maxAniso, 16);
           }
           if (stdMat.name === 'PhoneFrame' || stdMat.name === 'PhoneScreenBg') {
             return new THREE.MeshBasicMaterial({
@@ -677,7 +724,9 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
             color: linearHex(0xfff5f1),
           });
         });
-        mesh.material = Array.isArray(mesh.material) ? newMats : newMats[0];
+        const isArr = Array.isArray(mesh.material);
+        mesh.material = isArr ? newMats : newMats[0];
+        registerForegroundMaskMesh(mesh, isArr, newMats);
         disposableGeos.push(mesh.geometry);
         origMats.forEach((m) => m?.dispose());
         newMats.forEach((m) => {
@@ -689,18 +738,7 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
         }
 
         // Subtle 3D BackSide inverted-hull anime outline (#3b1829) matching Raiden's body in the mirror
-        const outlineMat = new THREE.MeshBasicMaterial({
-          color: new THREE.Color(0x3b1829),
-          side: THREE.BackSide,
-        });
-        outlineMat.onBeforeCompile = (shader) => {
-          shader.vertexShader = shader.vertexShader.replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>
-            transformed += normalize(normal) * 0.0018;`,
-          );
-        };
-        const outlineMesh = new THREE.Mesh(mesh.geometry, outlineMat);
+        const outlineMesh = new THREE.Mesh(mesh.geometry, getSharedPhoneOutlineMat(0.0018));
         outlineMesh.layers.set(2);
         outlineMesh.castShadow = false;
         outlineMesh.receiveShadow = false;
@@ -708,11 +746,12 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
         outlineMesh.quaternion.copy(mesh.quaternion);
         outlineMesh.scale.copy(mesh.scale);
         if (mesh.parent) mesh.parent.add(outlineMesh);
-        disposableMats.push(outlineMat);
+        registerNormalHiddenObj(outlineMesh);
       });
 
       hRoot.add(buildRaidenRightSleeveGroup());
       phoneRigGroup.add(hRoot);
+      onAssetReady?.(phoneRigGroup);
     },
     undefined,
     (err) => {
@@ -903,6 +942,20 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
     },
     dispose() {
       disposed = true;
+      if (meshEntries) {
+        for (let i = 0; i < addedNormalEntries.length; i++) {
+          const idx = meshEntries.indexOf(addedNormalEntries[i]);
+          if (idx >= 0) meshEntries.splice(idx, 1);
+        }
+      }
+      addedNormalEntries.length = 0;
+      if (normalPassHidden) {
+        for (let i = 0; i < addedNormalHidden.length; i++) {
+          const idx = normalPassHidden.indexOf(addedNormalHidden[i]);
+          if (idx >= 0) normalPassHidden.splice(idx, 1);
+        }
+      }
+      addedNormalHidden.length = 0;
       phoneScreenGeo.dispose();
       phoneScreenMat.dispose();
       phoneTex.dispose();

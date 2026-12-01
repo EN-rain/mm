@@ -1,4 +1,24 @@
-import * as THREE from 'three';
+import type * as THREE from 'three';
+
+interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+function setNormalized(out: Vec3, x: number, y: number, z: number): void {
+  const len = Math.hypot(x, y, z) || 1;
+  out.x = x / len;
+  out.y = y / len;
+  out.z = z / len;
+}
+
+function distSq(a: Vec3, b: Vec3): number {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  const dz = a.z - b.z;
+  return dx * dx + dy * dy + dz * dz;
+}
 
 /**
  * Spatial 3D Speaker Audio Engine
@@ -21,17 +41,21 @@ class SpeakerSpatialAudioEngine {
   private attachedMedia = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>();
 
   // Exact 3D position of the compact desktop speaker cone on the computer desk (mesh_221)
-  private speakerPos = new THREE.Vector3(-1.36, 0.74, -2.08);
+  private speakerPos: Vec3 = { x: -1.36, y: 0.74, z: -2.08 };
   // Speaker is rotated rotY = 0.28 facing +Z/+X toward the desk chair & room interior
-  private speakerDir = new THREE.Vector3(Math.sin(0.28), 0.05, Math.cos(0.28)).normalize();
+  private speakerDir: Vec3 = (() => {
+    const out: Vec3 = { x: 0, y: 0, z: 1 };
+    setNormalized(out, Math.sin(0.28), 0.05, Math.cos(0.28));
+    return out;
+  })();
 
-  private _camPos = new THREE.Vector3();
-  private _camFwd = new THREE.Vector3();
-  private _camUp = new THREE.Vector3();
+  private _camPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private _camFwd: Vec3 = { x: 0, y: 0, z: -1 };
+  private _camUp: Vec3 = { x: 0, y: 1, z: 0 };
   private _hasLastListener = false;
-  private _lastCamPos = new THREE.Vector3();
-  private _lastCamFwd = new THREE.Vector3();
-  private _lastCamUp = new THREE.Vector3();
+  private _lastCamPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private _lastCamFwd: Vec3 = { x: 0, y: 0, z: -1 };
+  private _lastCamUp: Vec3 = { x: 0, y: 1, z: 0 };
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -136,9 +160,11 @@ class SpeakerSpatialAudioEngine {
   /**
    * Updates the 3D world position of the desktop speaker (including roomRoot offset).
    */
-  setSpeakerWorldPosition(worldPos: THREE.Vector3, rotY = 0.28) {
-    this.speakerPos.copy(worldPos);
-    this.speakerDir.set(Math.sin(rotY), 0.05, Math.cos(rotY)).normalize();
+  setSpeakerWorldPosition(worldPos: Vec3, rotY = 0.28) {
+    this.speakerPos.x = worldPos.x;
+    this.speakerPos.y = worldPos.y;
+    this.speakerPos.z = worldPos.z;
+    setNormalized(this.speakerDir, Math.sin(rotY), 0.05, Math.cos(rotY));
     if (this.ctx) {
       const now = this.ctx.currentTime;
       if (this.speakerPanner) this.applySpeakerNodePosition(now, this.speakerPanner);
@@ -190,22 +216,32 @@ class SpeakerSpatialAudioEngine {
   updateListenerFromCamera(camera: THREE.Camera) {
     if (!this.ctx) return;
     const listener = this.ctx.listener;
-    camera.getWorldPosition(this._camPos);
-    camera.getWorldDirection(this._camFwd);
-    this._camUp.set(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
+    camera.updateWorldMatrix(true, false);
+    const e = camera.matrixWorld.elements;
+    this._camPos.x = e[12];
+    this._camPos.y = e[13];
+    this._camPos.z = e[14];
+    setNormalized(this._camFwd, -e[8], -e[9], -e[10]);
+    setNormalized(this._camUp, e[4], e[5], e[6]);
 
     if (
       this._hasLastListener &&
-      this._camPos.distanceToSquared(this._lastCamPos) < 1e-8 &&
-      this._camFwd.distanceToSquared(this._lastCamFwd) < 1e-8 &&
-      this._camUp.distanceToSquared(this._lastCamUp) < 1e-8
+      distSq(this._camPos, this._lastCamPos) < 1e-8 &&
+      distSq(this._camFwd, this._lastCamFwd) < 1e-8 &&
+      distSq(this._camUp, this._lastCamUp) < 1e-8
     ) {
       return;
     }
     this._hasLastListener = true;
-    this._lastCamPos.copy(this._camPos);
-    this._lastCamFwd.copy(this._camFwd);
-    this._lastCamUp.copy(this._camUp);
+    this._lastCamPos.x = this._camPos.x;
+    this._lastCamPos.y = this._camPos.y;
+    this._lastCamPos.z = this._camPos.z;
+    this._lastCamFwd.x = this._camFwd.x;
+    this._lastCamFwd.y = this._camFwd.y;
+    this._lastCamFwd.z = this._camFwd.z;
+    this._lastCamUp.x = this._camUp.x;
+    this._lastCamUp.y = this._camUp.y;
+    this._lastCamUp.z = this._camUp.z;
 
     const now = this.ctx.currentTime;
     if (listener.positionX) {
@@ -235,15 +271,27 @@ class SpeakerSpatialAudioEngine {
     const cached = this.bufferCache.get(url);
     if (cached) return cached;
 
+    // Keep speaker spatial SFX buffer cache bounded to prevent memory growth
+    const MAX_SPEAKER_SFX_BUFFERS = 8;
+    while (this.bufferCache.size >= MAX_SPEAKER_SFX_BUFFERS) {
+      const oldestKey = this.bufferCache.keys().next().value;
+      if (!oldestKey) break;
+      this.bufferCache.delete(oldestKey);
+    }
+
     const promise = (async () => {
       const ctx = this.ensureContext();
       if (!ctx) return null;
       try {
         const res = await fetch(url);
-        if (!res.ok) return null;
+        if (!res.ok) {
+          this.bufferCache.delete(url);
+          return null;
+        }
         const arr = await res.arrayBuffer();
         return await ctx.decodeAudioData(arr);
       } catch {
+        this.bufferCache.delete(url);
         return null;
       }
     })();

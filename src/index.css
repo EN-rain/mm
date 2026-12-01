@@ -388,3 +388,44 @@ canvas {
     animation: none;
   }
 }
+
+/* ===================================================================== */
+/* MONITOR OS BOOT CURTAIN (GPU-COMPOSITED, ZERO REACT RE-RENDERS)       */
+/* ===================================================================== */
+@keyframes monitorBootCurtainFade {
+  0%,
+  86% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes monitorBootWelcomeIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes monitorBootDotOrbit {
+  from {
+    opacity: 1;
+    transform: rotate(0deg) translate3d(0, -14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(360deg) translate3d(0, -14px, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .monitor-boot-dot {
+    animation: none !important;
+    opacity: 0.75 !important;
+  }
+}
+

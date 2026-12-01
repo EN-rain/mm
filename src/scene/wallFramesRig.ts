@@ -14,6 +14,8 @@ interface WallFramesRigOptions {
   normalMatFront: THREE.MeshNormalMaterial;
   meshEntries: MeshNormalEntry[];
   onAssetLoaded?: () => void;
+  onTextureReady?: (tex: THREE.Texture) => void;
+  shouldPause?: () => boolean;
   loadingManager?: THREE.LoadingManager;
 }
 
@@ -789,7 +791,16 @@ function measureInnerWallPlanes(roomRoot: THREE.Object3D): {
  * tuned to the cel-shaded lighting and edge-outline pass.
  */
 export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigController {
-  const { roomRoot, maxAniso, normalMatFront, meshEntries, onAssetLoaded, loadingManager } = opts;
+  const {
+    roomRoot,
+    maxAniso,
+    normalMatFront,
+    meshEntries,
+    onAssetLoaded,
+    onTextureReady,
+    shouldPause,
+    loadingManager,
+  } = opts;
 
   const group = new THREE.Group();
   group.name = 'WallPictureFramesGroup';
@@ -892,15 +903,6 @@ export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigCo
     }),
   );
 
-  const backingShadowMaterial = track(
-    new THREE.MeshLambertMaterial({
-      name: 'wall_frame_backing',
-      color: linearHex(0x473440),
-      emissive: linearHex(0x1f141c),
-      emissiveIntensity: 0.1,
-    }),
-  );
-
   const glassMaterial = track(
     new THREE.MeshBasicMaterial({
       name: 'wall_frame_glass_sheen',
@@ -976,18 +978,7 @@ export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigCo
     const artH = Math.max(0.05, innerOpeningH - matBorder * 2);
     const mat = frameMaterials[spec.finish];
 
-    // 1. Solid backing board behind artwork/mat (sits from z=0 to z=0.007)
-    pushBakedPart(
-      'wall_frames_backing_merged',
-      backingShadowMaterial,
-      true,
-      new THREE.BoxGeometry(outerW - 0.008, outerH - 0.008, 0.007),
-      0,
-      0,
-      0.0035,
-    );
-
-    // 2. Mitered-look 4-bar frame perimeter (z=0..frameDepth)
+    // 1. Mitered-look 4-bar frame perimeter (z=0..frameDepth, sealed against wall behind opaque mat)
     const finishBucketName = `wall_frames_${spec.finish}_merged`;
     pushBakedPart(
       finishBucketName,
@@ -1129,10 +1120,19 @@ export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigCo
           loadedTex.needsUpdate = true;
           track(loadedTex);
 
-          artMat.map = loadedTex;
-          artMat.emissiveMap = loadedTex;
-          artMat.needsUpdate = true;
-          onAssetLoaded?.();
+          const applyLoadedTexture = () => {
+            if (disposed) return;
+            if (shouldPause?.()) {
+              window.setTimeout(applyLoadedTexture, 48);
+              return;
+            }
+            onTextureReady?.(loadedTex);
+            artMat.map = loadedTex;
+            artMat.emissiveMap = loadedTex;
+            artMat.needsUpdate = true;
+            onAssetLoaded?.();
+          };
+          applyLoadedTexture();
         },
         undefined,
         (err) => {

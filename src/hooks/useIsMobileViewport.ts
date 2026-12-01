@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { isMobileCameraViewport, isMobilePhoneLandscape } from '../scene/mobileCamera';
+import { isMobileCameraViewport, isMobilePhoneLandscape } from '../utils/viewport';
 
 function readIsMobileViewport(): boolean {
   if (typeof window === 'undefined') return false;

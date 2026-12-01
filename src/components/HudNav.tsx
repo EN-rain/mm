@@ -18,10 +18,10 @@ interface NavItemMeta {
 }
 
 const NAV_ITEMS: NavItemMeta[] = [
+  { id: 'explore', label: 'Explore' },
   { id: 'about', label: 'About' },
   { id: 'works', label: 'Works' },
   { id: 'contacts', label: 'Contacts' },
-  { id: 'explore', label: 'Explore' },
 ];
 
 function EnMonogramMark({ compact = false }: { compact?: boolean }) {

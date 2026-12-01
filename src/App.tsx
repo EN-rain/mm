@@ -1,13 +1,25 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { BedroomCanvas } from './components/BedroomCanvas';
 import { LoaderOverlay } from './components/LoaderOverlay';
 import { HudNav } from './components/HudNav';
+import { AboutBookNavHud } from './components/AboutBookNavHud';
 import { ExploreCrosshair } from './components/ExploreCrosshair';
+import { ExploreWasdHud } from './components/ExploreWasdHud';
 import { PerfHud } from './components/PerfHud';
 import { VisitorCounterHud } from './components/VisitorCounterHud';
 import { useIsMobileViewport } from './hooks/useIsMobileViewport';
-import { isLandscapeGameApp, type DesktopAppId } from './components/desktop/types';
+import { DESKTOP_APPS, isLandscapeGameApp, type DesktopAppId } from './components/desktop/types';
+import { APP_HOME_CONTENT } from './components/desktop/appHomeData';
+import { applySeoToDocument } from './seo/headManager';
+import {
+  getProjectRoutePath,
+  getSeoRouteForState,
+  parseProjectIdFromPath,
+} from './seo/routes';
 
+const loadBedroomCanvas = () => import('./components/BedroomCanvas');
+const BedroomCanvas = lazy(() =>
+  loadBedroomCanvas().then((m) => ({ default: m.BedroomCanvas })),
+);
 const loadDesktopMonitorOverlay = () => import('./components/DesktopMonitorOverlay');
 const loadMobileProjectPage = () => import('./components/MobileProjectPage');
 const loadMobileExploreJoystick = () => import('./components/MobileExploreJoystick');
@@ -33,6 +45,7 @@ const MobileExploreJoystick = lazy(() =>
 import { bedroomAudio } from './scene/bedroomAudio';
 import type {
   BedroomSceneHandle,
+  BookPageState,
   CertificatePreviewItem,
   DesktopSyncedState,
   MonitorPowerState,
@@ -45,9 +58,97 @@ export function App() {
   const sceneRef = useRef<BedroomSceneHandle | null>(null);
   const isMobile = useIsMobileViewport();
 
+  const [mountScene, setMountScene] = useState(false);
   const [loadProgress, setLoadProgress] = useState(0);
   const [loadStatus, setLoadStatus] = useState('Preparing 3D assets...');
   const [isLoaded, setIsLoaded] = useState(false);
+
+  const targetLoadProgressRef = useRef(0);
+  const targetLoadStatusRef = useRef('Preparing 3D assets...');
+  const displayedLoadProgressRef = useRef(0);
+  const committedLoadIntRef = useRef(0);
+  const committedLoadStatusRef = useRef('Preparing 3D assets...');
+  const loadedPendingRef = useRef(false);
+  const sceneMountedRef = useRef(false);
+
+  // Frame-budgeted 60 FPS loading effect: paints the initial blush loader on frame 0,
+  // mounts the lazy 3D WebGL chunk on frame 1, and steps the 00% counter within a strict
+  // per-frame CPU budget while 3D assets stream into memory.
+  useEffect(() => {
+    if (isLoaded) return;
+
+    let cancelled = false;
+    let rafId = 0;
+    let lastFrameTs = performance.now();
+    let lastCommitTs = lastFrameTs;
+    const COMMIT_MIN_INTERVAL_MS = 12.5; // Lock React commits to <= 60 FPS without skipping 60Hz jitter
+    const FRAME_BUDGET_MS = 6;
+
+    const tickProgress = (now: number) => {
+      if (cancelled) return;
+      const frameStartMs = performance.now();
+
+      if (!sceneMountedRef.current) {
+        sceneMountedRef.current = true;
+        setMountScene(true);
+      }
+
+      const elapsedMs = Math.max(0, now - lastFrameTs);
+      lastFrameTs = now;
+      const dtSec = Math.min(0.05, Math.max(0.001, elapsedMs / 1000));
+
+      const target = loadedPendingRef.current ? 100 : targetLoadProgressRef.current;
+      const current = displayedLoadProgressRef.current;
+      const gap = Math.max(0, target - current);
+
+      let nextFloat = current;
+      if (gap > 0) {
+        const rate = loadedPendingRef.current ? 24 : 11;
+        const expStep = gap * (1 - Math.exp(-rate * dtSec));
+        const minRatePerSec = loadedPendingRef.current ? 190 : 26;
+        const step = Math.min(gap, Math.max(expStep, dtSec * minRatePerSec));
+        nextFloat = current + step;
+        if (target >= 100 && 100 - nextFloat < 0.35) {
+          nextFloat = 100;
+        }
+        displayedLoadProgressRef.current = nextFloat;
+      }
+
+      const nextInt = Math.max(0, Math.min(100, Math.floor(nextFloat)));
+      const nextStatus = targetLoadStatusRef.current;
+      const progressChanged = nextInt !== committedLoadIntRef.current;
+      const statusChanged = nextStatus !== committedLoadStatusRef.current;
+
+      const sinceCommitMs = now - lastCommitTs;
+      const withinBudget = performance.now() - frameStartMs < FRAME_BUDGET_MS;
+      const cadenceReady = sinceCommitMs >= COMMIT_MIN_INTERVAL_MS;
+
+      if (withinBudget && (progressChanged || statusChanged)) {
+        if (progressChanged && (cadenceReady || nextInt === 100)) {
+          committedLoadIntRef.current = nextInt;
+          setLoadProgress(nextInt);
+          lastCommitTs = now;
+        }
+        if (statusChanged && (progressChanged || sinceCommitMs >= 120)) {
+          committedLoadStatusRef.current = nextStatus;
+          setLoadStatus(nextStatus);
+        }
+      }
+
+      if (loadedPendingRef.current && committedLoadIntRef.current >= 100) {
+        setIsLoaded(true);
+        return;
+      }
+
+      rafId = window.requestAnimationFrame(tickProgress);
+    };
+
+    rafId = window.requestAnimationFrame(tickProgress);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [isLoaded]);
 
   const [activeSection, setActiveSection] = useState<'about' | 'works' | null>(null);
   const [isPhoneOpen, setIsPhoneOpen] = useState(false);
@@ -65,21 +166,36 @@ export function App() {
   const [activeDesktopApp, setActiveDesktopApp] = useState<DesktopAppId | null>(null);
   const [hasEnteredWorks, setHasEnteredWorks] = useState(false);
   const [hasOpenedMobileProject, setHasOpenedMobileProject] = useState(false);
-  const [perfMetrics, setPerfMetrics] = useState<PerfMetrics>({
-    fps: 60,
-    cpu: 0,
-    frameMs: 16.7,
-  });
+  const [bookPageState, setBookPageState] = useState<BookPageState>({ page: 0, totalPages: 6 });
+  const perfListenersRef = useRef(new Set<(metrics: PerfMetrics) => void>());
+  const latestPerfRef = useRef<PerfMetrics>({ fps: 60, cpu: 0, frameMs: 16.7 });
+  const handlePerfUpdate = useCallback((metrics: PerfMetrics) => {
+    latestPerfRef.current = metrics;
+    perfListenersRef.current.forEach((listener) => listener(metrics));
+  }, []);
+  const subscribePerf = useCallback((listener: (metrics: PerfMetrics) => void) => {
+    perfListenersRef.current.add(listener);
+    listener(latestPerfRef.current);
+    return () => {
+      perfListenersRef.current.delete(listener);
+    };
+  }, []);
 
-  // Idle-prefetch Works overlay and Explore joystick chunks after the 3D scene finishes loading
+  // Idle-prefetch and pre-mount Works overlay / Explore joystick chunks after 3D scene finishes loading
   useEffect(() => {
     if (!isLoaded) return;
+    let cancelled = false;
     const prefetch = () => {
+      if (cancelled) return;
       if (isMobile) {
         void loadMobileProjectPage();
         void loadMobileExploreJoystick();
       } else {
-        void loadDesktopMonitorOverlay();
+        void loadDesktopMonitorOverlay().then((mod) => {
+          if (cancelled) return;
+          mod.prewarmDesktopOverlayAssets?.();
+          setHasEnteredWorks(true);
+        });
       }
     };
     const w = window as Window & {
@@ -87,11 +203,17 @@ export function App() {
       cancelIdleCallback?: (id: number) => void;
     };
     if (typeof w.requestIdleCallback === 'function') {
-      const id = w.requestIdleCallback(prefetch, { timeout: 2500 });
-      return () => w.cancelIdleCallback?.(id);
+      const id = w.requestIdleCallback(prefetch, { timeout: 2200 });
+      return () => {
+        cancelled = true;
+        w.cancelIdleCallback?.(id);
+      };
     }
-    const id = window.setTimeout(prefetch, 1200);
-    return () => window.clearTimeout(id);
+    const id = window.setTimeout(prefetch, 900);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
   }, [isLoaded, isMobile]);
 
   useEffect(() => {
@@ -107,12 +229,17 @@ export function App() {
   }, [isMobile, activeDesktopApp]);
 
   const handleProgress = useCallback((pct: number, label: string) => {
-    setLoadProgress(pct);
-    setLoadStatus(label);
+    const clampedPct = Math.max(0, Math.min(100, pct));
+    if (clampedPct > targetLoadProgressRef.current) {
+      targetLoadProgressRef.current = clampedPct;
+    }
+    targetLoadStatusRef.current = label;
   }, []);
 
   const handleLoaded = useCallback(() => {
-    setIsLoaded(true);
+    targetLoadProgressRef.current = 100;
+    targetLoadStatusRef.current = 'Ready';
+    loadedPendingRef.current = true;
   }, []);
 
   const handlePhoneOpenChange = useCallback((open: boolean) => {
@@ -160,6 +287,14 @@ export function App() {
     }
   }, []);
 
+  const handleBookPageChange = useCallback((nextState: BookPageState) => {
+    setBookPageState(nextState);
+  }, []);
+
+  const handleTurnBookPage = useCallback((direction: 'prev' | 'next') => {
+    sceneRef.current?.turnBookPage(direction);
+  }, []);
+
   const handleSelectCertificate = useCallback(
     (cert: CertificatePreviewItem, allCerts: CertificatePreviewItem[]) => {
       const idx = allCerts.findIndex((c) => c.id === cert.id);
@@ -192,6 +327,10 @@ export function App() {
     sceneRef.current?.setExploreMoveInput(right, forward);
   }, []);
 
+  const handleToggleExploreFreeLook = useCallback(() => {
+    sceneRef.current?.toggleExploreFreeLook();
+  }, []);
+
   const handleHome = useCallback(() => {
     const scene = sceneRef.current;
     setContactsModalOpen(false);
@@ -214,7 +353,7 @@ export function App() {
 
       if (section === 'about') {
         if (scene.isExploreMode()) scene.setExploreMode(false, true);
-        scene.setPhoneContactsOpen(false);
+        if (scene.isPhoneContactsOpen()) scene.setPhoneContactsOpen(false);
         if (isMobile) setActiveDesktopApp(null);
         setActiveSection('about');
         scene.focusAboutBook();
@@ -223,7 +362,7 @@ export function App() {
 
       if (section === 'works') {
         if (scene.isExploreMode()) scene.setExploreMode(false, true);
-        scene.setPhoneContactsOpen(false);
+        if (scene.isPhoneContactsOpen()) scene.setPhoneContactsOpen(false);
         if (isMobile) setActiveDesktopApp(null);
         setActiveSection('works');
         scene.focusWorksDesktop();
@@ -238,7 +377,7 @@ export function App() {
 
       if (section === 'explore') {
         const willExplore = !scene.isExploreMode();
-        scene.setPhoneContactsOpen(false);
+        if (scene.isPhoneContactsOpen()) scene.setPhoneContactsOpen(false);
         if (isMobile) setActiveDesktopApp(null);
         scene.setExploreMode(willExplore, false);
         setActiveSection(null);
@@ -317,6 +456,11 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (!isLoaded) return;
+    return bedroomAudio.notifySceneVisible();
+  }, [isLoaded]);
+
+  useEffect(() => {
     sceneRef.current?.setActiveDesktopApp(isMobile ? null : activeDesktopApp);
     bedroomAudio.setDucked(
       activeDesktopApp === 'chemquest' || activeDesktopApp === 'typeduel',
@@ -356,49 +500,60 @@ export function App() {
 
   const hasAppliedInitialRouteRef = useRef(false);
 
-  // Open /about or /works directly when visited via sitemap or deep link
+  // Open /about, /works, or /works/:appId directly when visited via sitemap, social share, or deep link
   useEffect(() => {
     if (!isLoaded || hasAppliedInitialRouteRef.current) return;
     hasAppliedInitialRouteRef.current = true;
     const normalizedPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
     if (normalizedPath === '/about') {
       handleSelectNav('about');
-    } else if (normalizedPath === '/works') {
-      handleSelectNav('works');
+      return;
     }
+    const projectId = parseProjectIdFromPath(normalizedPath);
+    if (projectId) {
+      handleSelectNav('works');
+      setActiveDesktopApp(projectId);
+      return;
+    }
+    if (normalizedPath === '/works') {
+      handleSelectNav('works');
+      return;
+    }
+    // Default route ("/"): remain in default overview camera with no active nav buttons
   }, [isLoaded, handleSelectNav]);
 
   useEffect(() => {
-    const baseTitle = 'Edrian Nieves – Interactive 3D WebGL & Three.js Portfolio';
-    let targetPath = '/';
-    if (isExploreActive) {
-      document.title = `Explore 3D Room | ${baseTitle}`;
-    } else if (activeSection === 'about') {
-      document.title = `About Diary | ${baseTitle}`;
-      targetPath = '/about';
-    } else if (activeSection === 'works') {
-      document.title = `Works & Playable Desktop | ${baseTitle}`;
-      targetPath = '/works';
-    } else if (isPhoneOpen) {
-      document.title = `Contacts | ${baseTitle}`;
-    } else {
-      document.title = baseTitle;
-    }
+    const syncSeo = () => {
+      const baseTitle = 'Edrian Nieves – Interactive 3D WebGL & Three.js Portfolio';
+      const route = getSeoRouteForState({ activeSection, activeDesktopApp });
 
-    if (hasAppliedInitialRouteRef.current && window.location.pathname !== targetPath) {
-      try {
-        window.history.replaceState(null, '', targetPath);
-      } catch {
-        // Ignore history restrictions in sandboxed iframes
+      let titleOverride: string | undefined;
+      if (isExploreActive) {
+        titleOverride = `Explore 3D Room | ${baseTitle}`;
+      } else if (isPhoneOpen) {
+        titleOverride = `Contacts | ${baseTitle}`;
       }
+
+      if (hasAppliedInitialRouteRef.current && window.location.pathname !== route.path) {
+        try {
+          window.history.replaceState(null, '', route.path);
+        } catch {
+          // Ignore history restrictions in sandboxed iframes
+        }
+      }
+
+      applySeoToDocument(route, titleOverride ? { title: titleOverride } : undefined);
+    };
+
+    if (!hasAppliedInitialRouteRef.current) {
+      syncSeo();
+      return;
     }
 
-    const canonicalHref = `https://en-rain.tech${targetPath}`;
-    const canonicalEl = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-    if (canonicalEl) canonicalEl.href = canonicalHref;
-    const ogUrlEl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
-    if (ogUrlEl) ogUrlEl.content = canonicalHref;
-  }, [activeSection, isExploreActive, isPhoneOpen]);
+    // Defer document <head> / JSON-LD updates past the 1.05s camera fly so nav transitions never stutter
+    const timerId = window.setTimeout(syncSeo, 1250);
+    return () => window.clearTimeout(timerId);
+  }, [activeSection, activeDesktopApp, isExploreActive, isPhoneOpen]);
 
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#f6d8e2]">
@@ -406,28 +561,49 @@ export function App() {
         <h1>Edrian C. Nieves — Interactive 3D WebGL &amp; Three.js Developer Portfolio</h1>
         <p>
           Explore an interactive 3D stylized anime bedroom built with React, TypeScript, Three.js,
-          and WebGL2—an award-inspired creative developer showcase featuring cel-shaded ink
-          outlines, baked global illumination, a rigged hardcover About diary, real-time planar
-          mirrors, first-person 3D room exploration, and a playable virtual desktop OS featuring
-          Pocket Trades, StudentFlow, ChemQuest, Auvrynt, TypeDuel, and Tsuki AI.
+          and WebGL2 featuring cel-shaded ink outlines, baked global illumination, a rigged hardcover
+          About diary, real-time planar mirrors, first-person 3D room exploration, and a playable
+          virtual desktop OS showcasing Pocket Trades, StudentFlow, ChemQuest, Auvrynt, TypeDuel,
+          and Tsuki AI.
         </p>
+        <nav aria-label="Portfolio sections and featured projects">
+          <a href="/about">About Edrian Nieves</a>
+          <a href="/works">Works &amp; Playable Desktop</a>
+          <ul>
+            {DESKTOP_APPS.map((app) => (
+              <li key={app.id}>
+                <a href={getProjectRoutePath(app.id)}>
+                  {app.name} — {APP_HOME_CONTENT[app.id].subtitle}
+                </a>
+                <p>{APP_HOME_CONTENT[app.id].overview}</p>
+              </li>
+            ))}
+          </ul>
+        </nav>
       </header>
 
-      <BedroomCanvas
-        ref={sceneRef}
-        onProgress={handleProgress}
-        onLoaded={handleLoaded}
-        onPhoneOpenChange={handlePhoneOpenChange}
-        onOpenLetterPrompt={handleOpenLetterPrompt}
-        onExploreModeChange={handleExploreModeChange}
-        onPointerLockChange={handlePointerLockChange}
-        onMonitorViewportChange={handleMonitorViewportChange}
-        onMonitorPowerChange={handleMonitorPowerChange}
-        onOpenDesktopApp={handleOpenDesktopApp}
-        onSectionChange={handleSectionChange}
-        onSelectCertificate={handleSelectCertificate}
-        onPerfUpdate={setPerfMetrics}
-      />
+      {mountScene && (
+        <Suspense fallback={null}>
+          <BedroomCanvas
+            ref={sceneRef}
+            isLoading={!isLoaded}
+            onProgress={handleProgress}
+            onLoaded={handleLoaded}
+            onPhoneOpenChange={handlePhoneOpenChange}
+            onOpenLetterPrompt={handleOpenLetterPrompt}
+            onExploreModeChange={handleExploreModeChange}
+            onPointerLockChange={handlePointerLockChange}
+            onMonitorViewportChange={handleMonitorViewportChange}
+            onMonitorPowerChange={handleMonitorPowerChange}
+            onOpenDesktopApp={handleOpenDesktopApp}
+            onSectionChange={handleSectionChange}
+            onBookPageChange={handleBookPageChange}
+            onSelectCertificate={handleSelectCertificate}
+            onPerfUpdate={handlePerfUpdate}
+            occluded={showMobileProjectPage}
+          />
+        </Suspense>
+      )}
 
       {hasEnteredWorks && (
         <Suspense fallback={null}>
@@ -469,11 +645,35 @@ export function App() {
         onHome={handleHome}
       />
 
-      <VisitorCounterHud
-        visible={isLoaded && !showMobileProjectPage && !(isMobile && isExploreActive && !isPhoneOpen)}
+      <AboutBookNavHud
+        visible={
+          isLoaded &&
+          activeSection === 'about' &&
+          !isExploreActive &&
+          !isPhoneOpen &&
+          !showMobileProjectPage &&
+          certPreview === null &&
+          bookPageState.page >= 1
+        }
+        page={bookPageState.page}
+        totalPages={bookPageState.totalPages}
+        onTurnPage={handleTurnBookPage}
       />
 
-      <PerfHud metrics={perfMetrics} visible={isLoaded && !showMobileProjectPage} />
+      <VisitorCounterHud
+        visible={isLoaded && !showMobileProjectPage && !(isMobile && isExploreActive && !isPhoneOpen)}
+        topSlot={
+          <ExploreWasdHud
+            visible={!isMobile}
+            active={isExploreActive}
+            freeLookActive={isPointerLocked}
+            onMove={handleExploreMove}
+            onToggleFreeLook={handleToggleExploreFreeLook}
+          />
+        }
+      />
+
+      <PerfHud subscribe={subscribePerf} visible={isLoaded && !showMobileProjectPage} />
 
       {isMobile && isExploreActive && !isPhoneOpen && (
         <Suspense fallback={null}>

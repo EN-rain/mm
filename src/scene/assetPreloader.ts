@@ -19,36 +19,51 @@ export interface PreloadProgressSnapshot {
 }
 
 /**
- * All visible 3D bedroom models and textures loaded during startup so the room renders
- * complete on the very first frame with zero furniture or artwork pop-in.
+ * Stage 1 critical core assets loaded before the intro reveal opens the 3D bedroom:
+ * architecture, centerpiece kotatsu, upright piano, exterior window scenery, and desktop wallpaper.
  */
-export const STARTUP_PRELOAD_ASSETS: readonly PreloadAssetSpec[] = [
-  { url: '/assets/mita_bedroom.glb', kind: 'glb', estimatedBytes: 2_625_232, label: 'Bedroom architecture' },
-  { url: '/assets/models/kotatsu.glb', kind: 'glb', estimatedBytes: 1_052_816, label: 'Kotatsu centerpiece' },
-  { url: '/assets/models/upright_piano.glb', kind: 'glb', estimatedBytes: 1_032_768, label: 'Upright piano' },
-  { url: '/assets/raiden_shogun_statue.glb', kind: 'glb', estimatedBytes: 449_300, label: 'Windowsill statue' },
-  { url: '/assets/models/house_slippers.glb', kind: 'glb', estimatedBytes: 269_424, label: 'Entryway props' },
-  { url: '/assets/models/teacup.glb', kind: 'glb', estimatedBytes: 258_340, label: 'Ceramic teacup' },
+export const CORE_PRELOAD_ASSETS: readonly PreloadAssetSpec[] = [
+  { url: '/assets/mita_bedroom.glb', kind: 'glb', estimatedBytes: 623_136, label: 'Bedroom architecture' },
+  { url: '/assets/models/upright_piano.glb', kind: 'glb', estimatedBytes: 565_284, label: 'Upright piano' },
+  { url: '/assets/models/kotatsu.glb', kind: 'glb', estimatedBytes: 145_336, label: 'Kotatsu centerpiece' },
   { url: '/assets/window-scenery.webp?v=1', kind: 'image', estimatedBytes: 249_570, label: 'Window sky scenery' },
-  { url: '/assets/raiden_kimono_tex.jpg', kind: 'image', estimatedBytes: 194_603, label: 'Phone sleeve texture' },
+  { url: '/assets/desktop-wallpaper.webp?v=4', kind: 'image', estimatedBytes: 95_000, label: 'Desktop wallpaper' },
+  { url: '/assets/models/first_aid_kit.glb', kind: 'glb', estimatedBytes: 21_928, label: 'Shelf props' },
+  { url: '/assets/models/tonic_bottle.glb', kind: 'glb', estimatedBytes: 16_472, label: 'Shelf props' },
+  { url: '/assets/models/medicine_box.glb', kind: 'glb', estimatedBytes: 12_268, label: 'Shelf props' },
+  { url: '/assets/models/first_aid_kit_hard.glb', kind: 'glb', estimatedBytes: 11_160, label: 'Shelf props' },
+  { url: '/assets/models/medicine_bottle.glb', kind: 'glb', estimatedBytes: 10_640, label: 'Shelf props' },
+  { url: '/assets/models/pill_bottle.glb', kind: 'glb', estimatedBytes: 10_632, label: 'Shelf props' },
+  { url: '/assets/aircon.glb', kind: 'glb', estimatedBytes: 8_668, label: 'Wall air conditioner' },
+  { url: '/assets/models/bandages.glb', kind: 'glb', estimatedBytes: 6_832, label: 'Shelf props' },
+];
+
+/**
+ * Stage 2 decorative and secondary interactive props streamed quietly in yielded micro-batches
+ * right after the core bedroom reveals at 100% original visual quality.
+ */
+export const SECONDARY_PRELOAD_ASSETS: readonly PreloadAssetSpec[] = [
+  { url: '/assets/raiden_shogun_statue.glb', kind: 'glb', estimatedBytes: 356_120, label: 'Windowsill statue' },
+  { url: '/assets/raiden_sleeve_hd.webp?v=6', kind: 'image', estimatedBytes: 96_000, label: 'Phone sleeve texture' },
+  { url: '/assets/models/house_slippers.glb', kind: 'glb', estimatedBytes: 157_824, label: 'Entryway props' },
   { url: '/assets/frames/sakura-shrine.webp', kind: 'image', estimatedBytes: 154_472, label: 'Wall artwork' },
+  { url: '/assets/models/teacup.glb', kind: 'glb', estimatedBytes: 141_748, label: 'Ceramic teacup' },
   { url: '/assets/frames/starry-rooftop.webp', kind: 'image', estimatedBytes: 124_222, label: 'Wall artwork' },
-  { url: '/assets/mita_hand_phone.glb', kind: 'glb', estimatedBytes: 120_120, label: 'Interactive phone' },
   { url: '/assets/frames/coastal-train.webp', kind: 'image', estimatedBytes: 120_000, label: 'Wall artwork' },
   { url: '/assets/frames/music-atelier.webp', kind: 'image', estimatedBytes: 105_000, label: 'Wall artwork' },
   { url: '/assets/frames/botanical-moon.webp', kind: 'image', estimatedBytes: 105_000, label: 'Wall artwork' },
   { url: '/assets/frames/cat-vinyl.webp', kind: 'image', estimatedBytes: 105_000, label: 'Wall artwork' },
-  { url: '/assets/desktop-wallpaper.webp?v=4', kind: 'image', estimatedBytes: 95_000, label: 'Desktop wallpaper' },
-  { url: '/assets/models/bunny_slippers.glb', kind: 'glb', estimatedBytes: 95_000, label: 'Entryway props' },
-  { url: '/assets/models/first_aid_kit_hard.glb', kind: 'glb', estimatedBytes: 90_000, label: 'Shelf props' },
-  { url: '/assets/aircon.glb', kind: 'glb', estimatedBytes: 85_000, label: 'Wall air conditioner' },
-  { url: '/assets/models/first_aid_kit.glb', kind: 'glb', estimatedBytes: 70_000, label: 'Shelf props' },
-  { url: '/assets/speaker.glb', kind: 'glb', estimatedBytes: 65_000, label: 'Desk speaker' },
-  { url: '/assets/models/pill_bottle.glb', kind: 'glb', estimatedBytes: 60_000, label: 'Shelf props' },
-  { url: '/assets/models/medicine_bottle.glb', kind: 'glb', estimatedBytes: 60_000, label: 'Shelf props' },
-  { url: '/assets/models/tonic_bottle.glb', kind: 'glb', estimatedBytes: 60_000, label: 'Shelf props' },
-  { url: '/assets/models/medicine_box.glb', kind: 'glb', estimatedBytes: 50_000, label: 'Shelf props' },
-  { url: '/assets/models/bandages.glb', kind: 'glb', estimatedBytes: 50_000, label: 'Shelf props' },
+  { url: '/assets/mita_hand_phone.glb', kind: 'glb', estimatedBytes: 28_424, label: 'Interactive phone' },
+  { url: '/assets/models/bunny_slippers.glb', kind: 'glb', estimatedBytes: 21_856, label: 'Entryway props' },
+  { url: '/assets/speaker.glb', kind: 'glb', estimatedBytes: 9_684, label: 'Desk speaker' },
+];
+
+/**
+ * Complete catalog of startup and secondary 3D bedroom assets.
+ */
+export const STARTUP_PRELOAD_ASSETS: readonly PreloadAssetSpec[] = [
+  ...CORE_PRELOAD_ASSETS,
+  ...SECONDARY_PRELOAD_ASSETS,
 ];
 
 export function formatMegabytes(bytes: number): string {
@@ -86,9 +101,23 @@ function decodeBlobToImage(blob: Blob): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const blobUrl = URL.createObjectURL(blob);
+    let revoked = false;
+    const revokeNow = () => {
+      if (!revoked) {
+        revoked = true;
+        URL.revokeObjectURL(blobUrl);
+      }
+    };
     img.decoding = 'async';
     img.onload = () => {
-      const done = () => resolve(img);
+      const done = () => {
+        if (typeof window !== 'undefined') {
+          window.setTimeout(revokeNow, 15000);
+        } else {
+          setTimeout(revokeNow, 15000);
+        }
+        resolve(img);
+      };
       if (typeof img.decode === 'function') {
         img.decode().then(done, done);
       } else {
@@ -96,7 +125,7 @@ function decodeBlobToImage(blob: Blob): Promise<HTMLImageElement> {
       }
     };
     img.onerror = () => {
-      URL.revokeObjectURL(blobUrl);
+      revokeNow();
       reject(new Error('Failed to decode preloaded image.'));
     };
     img.src = blobUrl;
@@ -119,9 +148,12 @@ async function fetchAssetWithStreamingProgress(
     throw new Error(`HTTP ${res.status} loading ${spec.url}`);
   }
 
+  const hasContentEncoding = Boolean(res.headers.get('content-encoding'));
   const headerLen = Number.parseInt(res.headers.get('content-length') ?? '', 10);
   const expectedTotal =
-    Number.isFinite(headerLen) && headerLen > 0 ? headerLen : spec.estimatedBytes;
+    !hasContentEncoding && Number.isFinite(headerLen) && headerLen > 0
+      ? headerLen
+      : spec.estimatedBytes;
 
   let bytes: Uint8Array;
   if (res.body && typeof res.body.getReader === 'function') {

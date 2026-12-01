@@ -1,9 +1,100 @@
-import { defineConfig } from 'vite';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { constants as zlibConstants, brotliCompress, gzip } from 'node:zlib';
+import { promisify } from 'node:util';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { ALL_SEO_ROUTES, applySeoToHtml } from './src/seo/routes';
+
+const brotliAsync = promisify(brotliCompress);
+const gzipAsync = promisify(gzip);
+
+const COMPRESSIBLE_EXT_RE = /\.(?:html|js|css|svg|json|xml|txt|glb|gltf)$/i;
+const MIN_COMPRESS_BYTES = 1024;
+
+function prerenderSeoRoutesPlugin(): Plugin {
+  let outDir = 'dist';
+  return {
+    name: 'prerender-seo-routes',
+    apply: 'build',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    async closeBundle() {
+      const indexPath = path.join(outDir, 'index.html');
+      const baseHtml = await fs.readFile(indexPath, 'utf8');
+      for (const route of ALL_SEO_ROUTES) {
+        if (route.path === '/') continue;
+        const routeDir = path.join(outDir, route.path.replace(/^\/+/, ''));
+        await fs.mkdir(routeDir, { recursive: true });
+        await fs.writeFile(path.join(routeDir, 'index.html'), applySeoToHtml(baseHtml, route), 'utf8');
+      }
+    },
+  };
+}
+
+function precompressAssetsPlugin(): Plugin {
+  let outDir = 'dist';
+  return {
+    name: 'precompress-static-assets',
+    apply: 'build',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    async closeBundle() {
+      const files: string[] = [];
+      const walk = async (dir: string) => {
+        const entries = await fs.readdir(dir, { withFileTypes: true });
+        for (const entry of entries) {
+          const fullPath = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            await walk(fullPath);
+          } else if (entry.isFile() && COMPRESSIBLE_EXT_RE.test(entry.name)) {
+            files.push(fullPath);
+          }
+        }
+      };
+      await walk(outDir);
+
+      // Compress in bounded parallel batches for fast builds
+      const concurrency = 6;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < files.length) {
+          const filePath = files[cursor++];
+          const raw = await fs.readFile(filePath);
+          if (raw.byteLength < MIN_COMPRESS_BYTES) continue;
+
+          const isText = !/\.(?:glb|gltf)$/i.test(filePath);
+          const [brBuf, gzBuf] = await Promise.all([
+            brotliAsync(raw, {
+              params: {
+                [zlibConstants.BROTLI_PARAM_MODE]: isText
+                  ? zlibConstants.BROTLI_MODE_TEXT
+                  : zlibConstants.BROTLI_MODE_GENERIC,
+                [zlibConstants.BROTLI_PARAM_QUALITY]: isText ? 11 : 9,
+                [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
+              },
+            }),
+            gzipAsync(raw, { level: 9 }),
+          ]);
+
+          if (brBuf.byteLength < raw.byteLength * 0.96) {
+            await fs.writeFile(`${filePath}.br`, brBuf);
+          }
+          if (gzBuf.byteLength < raw.byteLength * 0.96) {
+            await fs.writeFile(`${filePath}.gz`, gzBuf);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(concurrency, files.length) }, () => worker()));
+    },
+  };
+}
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), prerenderSeoRoutesPlugin(), precompressAssetsPlugin()],
   resolve: {
     dedupe: ['three'],
   },

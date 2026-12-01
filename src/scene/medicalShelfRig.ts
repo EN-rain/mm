@@ -1,10 +1,12 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { MeshNormalEntry } from '../types/scene';
 import { linearHex } from './colorUtils';
+import { createGltfLoader } from './gltfLoaderFactory';
 
 export interface MedicalShelfRigController {
   group: THREE.Group;
+  waitReady: () => Promise<void>;
   dispose: () => void;
 }
 
@@ -252,10 +254,16 @@ export function createMedicalShelfRig(opts: MedicalShelfRigOptions): MedicalShel
   let disposed = false;
   const disposables: Array<{ dispose: () => void }> = [];
   const addedEntries: MeshNormalEntry[] = [];
+  const origMatMap = new Map<THREE.Mesh, THREE.Material>();
 
-  const registerSolidMesh = (mesh: THREE.Mesh, doubleSided = false) => {
+  const registerSolidMesh = (mesh: THREE.Mesh, doubleSided = false, litMatOverride?: THREE.Material) => {
     const isArr = Array.isArray(mesh.material);
-    const litMats = isArr ? (mesh.material as THREE.Material[]) : [mesh.material as THREE.Material];
+    const litMats =
+      litMatOverride && !isArr
+        ? [litMatOverride]
+        : isArr
+          ? (mesh.material as THREE.Material[])
+          : [mesh.material as THREE.Material];
     const normalMat = doubleSided ? normalMatDouble : normalMatFront;
     const normalMats = litMats.map(() => normalMat);
     const entry: MeshNormalEntry = { mesh, isArray: isArr, litMats, normalMats };
@@ -263,7 +271,7 @@ export function createMedicalShelfRig(opts: MedicalShelfRigOptions): MedicalShel
     addedEntries.push(entry);
   };
 
-  const loader = new GLTFLoader(loadingManager);
+  const loader = createGltfLoader(loadingManager);
   const templateCache = new Map<string, Promise<THREE.Group>>();
   const sharedPalette = new Map<string, THREE.Material>();
 
@@ -303,9 +311,11 @@ export function createMedicalShelfRig(opts: MedicalShelfRigOptions): MedicalShel
     return promise;
   };
 
+  const propPromises: Promise<void>[] = [];
+
   for (let i = 0; i < SHELF_PROPS.length; i++) {
     const spec = SHELF_PROPS[i];
-    loadTemplate(spec.url)
+    const p = loadTemplate(spec.url)
       .then((template) => {
         if (disposed) return;
 
@@ -341,6 +351,9 @@ export function createMedicalShelfRig(opts: MedicalShelfRigOptions): MedicalShel
           const m = obj as THREE.Mesh;
           if (m.isMesh && m.visible) {
             const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+            if (!Array.isArray(m.material) && mat) {
+              origMatMap.set(m, mat);
+            }
             if (!(mat && mat.transparent && !mat.depthWrite)) {
               registerSolidMesh(m, false);
             }
@@ -352,12 +365,116 @@ export function createMedicalShelfRig(opts: MedicalShelfRigOptions): MedicalShel
       .catch((err) => {
         console.error(`Failed to load ${spec.url}:`, err);
       });
+    propPromises.push(p);
   }
+
+  // Once all 8 shelf props have resolved, bake untextured solid-color meshes into shared-material batches
+  // so the 2x2 medical cubby renders in ~7 merged draw calls instead of ~30+ individual sub-meshes per pass.
+  const readyPromise = Promise.allSettled(propPromises).then(() => {
+    if (disposed || group.children.length === 0) return;
+
+    group.updateMatrixWorld(true);
+    const groupInvMatrix = new THREE.Matrix4().copy(group.matrixWorld).invert();
+    const relMatrix = new THREE.Matrix4();
+    const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+    const meshesToBatch: Array<{ mesh: THREE.Mesh; origMat: THREE.Material }> = [];
+
+    group.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (!m.isMesh || !m.visible || Array.isArray(m.material)) return;
+      const origMat = origMatMap.get(m) ?? (m.material as THREE.Material);
+      const lambert = origMat as THREE.MeshLambertMaterial;
+      if ((lambert.transparent && !lambert.depthWrite) || lambert.map) return;
+      meshesToBatch.push({ mesh: m, origMat });
+    });
+
+    if (meshesToBatch.length <= 1) return;
+
+    const unregisterMesh = (targetMesh: THREE.Mesh) => {
+      for (let i = addedEntries.length - 1; i >= 0; i--) {
+        if (addedEntries[i].mesh === targetMesh) {
+          const entry = addedEntries[i];
+          addedEntries.splice(i, 1);
+          const idx = meshEntries.indexOf(entry);
+          if (idx >= 0) meshEntries.splice(idx, 1);
+        }
+      }
+    };
+
+    for (let i = 0; i < meshesToBatch.length; i++) {
+      const { mesh: m, origMat } = meshesToBatch[i];
+      const rawGeo = m.geometry;
+      const baked = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
+      if (!baked.getAttribute('normal')) {
+        baked.computeVertexNormals();
+      }
+      // Keep only position + normal so mismatched GLB UV/tangent/color attributes never prevent batching
+      for (const attrName of Object.keys(baked.attributes)) {
+        if (attrName !== 'position' && attrName !== 'normal') {
+          baked.deleteAttribute(attrName);
+        }
+      }
+      relMatrix.multiplyMatrices(groupInvMatrix, m.matrixWorld);
+      baked.applyMatrix4(relMatrix);
+
+      let bucket = buckets.get(origMat);
+      if (!bucket) {
+        bucket = [];
+        buckets.set(origMat, bucket);
+      }
+      bucket.push(baked);
+      unregisterMesh(m);
+      origMatMap.delete(m);
+      m.parent?.remove(m);
+    }
+
+    // Prune anchors/groups that no longer hold any remaining meshes (e.g. textured or glass parts stay intact)
+    for (let i = group.children.length - 1; i >= 0; i--) {
+      const child = group.children[i];
+      let hasRemainingMesh = false;
+      child.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) hasRemainingMesh = true;
+      });
+      if (!hasRemainingMesh) {
+        group.remove(child);
+      }
+    }
+
+    let batchIdx = 0;
+    for (const [mat, geos] of buckets.entries()) {
+      const mergedGeo = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
+      if (geos.length > 1) {
+        for (let i = 0; i < geos.length; i++) {
+          geos[i].dispose();
+        }
+      }
+      if (!mergedGeo) continue;
+      disposables.push(mergedGeo);
+      const mergedMesh = new THREE.Mesh(mergedGeo, mat);
+      mergedMesh.name = `medical_shelf_batch_${batchIdx++}`;
+      mergedMesh.castShadow = false;
+      mergedMesh.receiveShadow = true;
+      mergedMesh.matrixAutoUpdate = false;
+      group.add(mergedMesh);
+      registerSolidMesh(mergedMesh, false, mat);
+    }
+
+    group.updateMatrixWorld(true);
+    group.matrixAutoUpdate = false;
+    onAssetLoaded?.();
+  });
 
   return {
     group,
+    waitReady() {
+      return Promise.race([
+        readyPromise,
+        new Promise<void>((resolve) => window.setTimeout(resolve, 2500)),
+      ]);
+    },
     dispose() {
       disposed = true;
+      origMatMap.clear();
       for (let i = 0; i < addedEntries.length; i++) {
         const idx = meshEntries.indexOf(addedEntries[i]);
         if (idx >= 0) meshEntries.splice(idx, 1);

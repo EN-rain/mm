@@ -23,6 +23,38 @@
   ],
   "rewrites": [
     {
+      "source": "/about/?",
+      "destination": "/about/index.html"
+    },
+    {
+      "source": "/works/?",
+      "destination": "/works/index.html"
+    },
+    {
+      "source": "/works/pockettrades/?",
+      "destination": "/works/pockettrades/index.html"
+    },
+    {
+      "source": "/works/studentflow/?",
+      "destination": "/works/studentflow/index.html"
+    },
+    {
+      "source": "/works/chemquest/?",
+      "destination": "/works/chemquest/index.html"
+    },
+    {
+      "source": "/works/auvrynt/?",
+      "destination": "/works/auvrynt/index.html"
+    },
+    {
+      "source": "/works/typeduel/?",
+      "destination": "/works/typeduel/index.html"
+    },
+    {
+      "source": "/works/tsukiai/?",
+      "destination": "/works/tsukiai/index.html"
+    },
+    {
       "source": "/((?!api/|_vercel/|assets/|.*\\..*).*)",
       "destination": "/index.html"
     }

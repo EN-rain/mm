@@ -1,8 +1,9 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 import { Eye } from 'lucide-react';
 
 interface VisitorCounterHudProps {
   visible: boolean;
+  topSlot?: ReactNode;
 }
 
 const FALLBACK_STORAGE_KEY = 'portfolio_visitor_count_v1';
@@ -65,6 +66,7 @@ interface CountRollState {
 
 export const VisitorCounterHud = memo(function VisitorCounterHud({
   visible,
+  topSlot,
 }: VisitorCounterHudProps) {
   const [targetInitialCount, setTargetInitialCount] = useState<number | null>(null);
   const [rollState, setRollState] = useState<CountRollState | null>(null);
@@ -179,8 +181,9 @@ export const VisitorCounterHud = memo(function VisitorCounterHud({
   return (
     <aside
       aria-label="Visitor count"
-      className="pointer-events-none fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-[max(0.75rem,env(safe-area-inset-left))] z-20 select-none sm:bottom-5 sm:left-5 md:bottom-6 md:left-7"
+      className="pointer-events-none fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-[max(0.75rem,env(safe-area-inset-left))] z-20 flex flex-col items-start gap-2.5 select-none sm:bottom-5 sm:left-5 md:bottom-6 md:left-7"
     >
+      {topSlot}
       <div className="relative">
         {/* Warm Cel-Shaded Offset Drop Plate */}
         <span

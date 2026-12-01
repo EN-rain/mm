@@ -1,8 +1,10 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, memo, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { BedroomSceneController } from '../scene/BedroomSceneController';
 import { CONTACT_INFO } from '../config/contacts';
+import { DESKTOP_WALLPAPER_URL } from '../scene/desktopLayout';
 import type {
   BedroomSceneHandle,
+  BookPageState,
   CertificatePreviewItem,
   DesktopSyncedState,
   MonitorPowerState,
@@ -10,9 +12,184 @@ import type {
   PerfMetrics,
   SceneCallbacks,
 } from '../types/scene';
-import type { DesktopAppId } from './desktop/types';
+import { DESKTOP_APPS, type DesktopAppId } from './desktop/types';
+
+export type ResourcePriorityTier = 'high' | 'medium' | 'low';
+
+export interface ResourcePriorityEntry {
+  href: string;
+  as: 'image';
+  priority: ResourcePriorityTier;
+  fetchPriority: 'high' | 'auto' | 'low';
+  category: 'desktop-os' | 'diary' | 'scene-texture';
+  mimeType: string;
+}
+
+const PRIORITY_RANK: Record<ResourcePriorityTier, number> = {
+  high: 0,
+  medium: 1,
+  low: 2,
+};
+
+function inferImageMimeType(href: string): string {
+  const path = href.split('?')[0].toLowerCase();
+  if (path.endsWith('.svg')) return 'image/svg+xml';
+  if (path.endsWith('.png')) return 'image/png';
+  if (path.endsWith('.jpg') || path.endsWith('.jpeg')) return 'image/jpeg';
+  return 'image/webp';
+}
+
+export const BEDROOM_RESOURCE_PRIORITY_MAP: readonly ResourcePriorityEntry[] = [
+  // Critical Desktop OS UI elements & core scene backdrop
+  {
+    href: DESKTOP_WALLPAPER_URL,
+    as: 'image',
+    priority: 'high',
+    fetchPriority: 'high',
+    category: 'desktop-os',
+    mimeType: 'image/webp',
+  },
+  {
+    href: '/assets/window-scenery.webp?v=1',
+    as: 'image',
+    priority: 'high',
+    fetchPriority: 'high',
+    category: 'scene-texture',
+    mimeType: 'image/webp',
+  },
+  ...DESKTOP_APPS.map((app) => ({
+    href: app.iconSrc,
+    as: 'image' as const,
+    priority: 'high' as const,
+    fetchPriority: 'high' as const,
+    category: 'desktop-os' as const,
+    mimeType: inferImageMimeType(app.iconSrc),
+  })),
+  // Diary covers, photos & featured certificate
+  {
+    href: '/assets/diary/about.webp',
+    as: 'image',
+    priority: 'high',
+    fetchPriority: 'high',
+    category: 'diary',
+    mimeType: 'image/webp',
+  },
+  {
+    href: '/assets/diary/graduation.webp',
+    as: 'image',
+    priority: 'high',
+    fetchPriority: 'high',
+    category: 'diary',
+    mimeType: 'image/webp',
+  },
+  {
+    href: '/assets/diary/internship.webp',
+    as: 'image',
+    priority: 'high',
+    fetchPriority: 'high',
+    category: 'diary',
+    mimeType: 'image/webp',
+  },
+  {
+    href: '/assets/certificates/cert-capstone-award.webp',
+    as: 'image',
+    priority: 'high',
+    fetchPriority: 'high',
+    category: 'diary',
+    mimeType: 'image/webp',
+  },
+  // Secondary high-resolution props & gallery certificates
+  {
+    href: '/assets/raiden_sleeve_hd.webp?v=6',
+    as: 'image',
+    priority: 'medium',
+    fetchPriority: 'auto',
+    category: 'scene-texture',
+    mimeType: 'image/webp',
+  },
+  {
+    href: '/assets/certificates/cert-js-essentials.webp',
+    as: 'image',
+    priority: 'low',
+    fetchPriority: 'low',
+    category: 'diary',
+    mimeType: 'image/webp',
+  },
+  {
+    href: '/assets/certificates/cert-tesda-cybersecurity.webp',
+    as: 'image',
+    priority: 'low',
+    fetchPriority: 'low',
+    category: 'diary',
+    mimeType: 'image/webp',
+  },
+  {
+    href: '/assets/certificates/cert-java.webp',
+    as: 'image',
+    priority: 'low',
+    fetchPriority: 'low',
+    category: 'diary',
+    mimeType: 'image/webp',
+  },
+  {
+    href: '/assets/certificates/cert-coursera-1.webp',
+    as: 'image',
+    priority: 'low',
+    fetchPriority: 'low',
+    category: 'diary',
+    mimeType: 'image/webp',
+  },
+  {
+    href: '/assets/certificates/cert-coursera-2.webp',
+    as: 'image',
+    priority: 'low',
+    fetchPriority: 'low',
+    category: 'diary',
+    mimeType: 'image/webp',
+  },
+];
+
+function injectPreloadLinks(entries: readonly ResourcePriorityEntry[]): HTMLLinkElement[] {
+  if (typeof document === 'undefined' || !document.head) return [];
+  const existingHrefs = new Set<string>();
+  const existingLinks = document.head.querySelectorAll<HTMLLinkElement>('link[rel="preload"]');
+  existingLinks.forEach((link) => {
+    const rawHref = link.getAttribute('href');
+    if (rawHref) existingHrefs.add(rawHref);
+    if (link.href) existingHrefs.add(link.href);
+  });
+
+  const sorted = [...entries].sort(
+    (a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority],
+  );
+  const injected: HTMLLinkElement[] = [];
+
+  for (let i = 0; i < sorted.length; i++) {
+    const entry = sorted[i];
+    const resolvedHref = new URL(entry.href, window.location.origin).href;
+    if (existingHrefs.has(entry.href) || existingHrefs.has(resolvedHref)) {
+      continue;
+    }
+
+    const link = document.createElement('link');
+    link.rel = 'preload';
+    link.as = entry.as;
+    link.href = entry.href;
+    link.type = entry.mimeType;
+    link.setAttribute('fetchpriority', entry.fetchPriority);
+    link.dataset.bedroomPreload = entry.priority;
+    link.dataset.resourceCategory = entry.category;
+    document.head.appendChild(link);
+    existingHrefs.add(entry.href);
+    existingHrefs.add(resolvedHref);
+    injected.push(link);
+  }
+
+  return injected;
+}
 
 interface BedroomCanvasProps {
+  isLoading?: boolean;
   onProgress: (pct: number, label: string) => void;
   onLoaded: () => void;
   onPhoneOpenChange: (isOpen: boolean) => void;
@@ -23,14 +200,18 @@ interface BedroomCanvasProps {
   onMonitorPowerChange?: (state: MonitorPowerState, bootStartedAtMs: number | null) => void;
   onOpenDesktopApp: (appId: DesktopAppId) => void;
   onSectionChange: (section: 'about' | 'works' | null) => void;
+  onBookPageChange?: (state: BookPageState) => void;
   onSelectCertificate: (cert: CertificatePreviewItem, allCerts: CertificatePreviewItem[]) => void;
   onPerfUpdate?: (metrics: PerfMetrics) => void;
+  occluded?: boolean;
 }
 
-export const BedroomCanvas = forwardRef<BedroomSceneHandle, BedroomCanvasProps>(
+export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasProps>(
   function BedroomCanvas(props, ref) {
+    const { isLoading = true } = props;
     const containerRef = useRef<HTMLDivElement | null>(null);
     const controllerRef = useRef<BedroomSceneController | null>(null);
+    const preloadLinksRef = useRef<HTMLLinkElement[]>([]);
     const [webglError, setWebglError] = useState<string | null>(null);
 
     const callbacksRef = useRef<SceneCallbacks>({
@@ -44,6 +225,7 @@ export const BedroomCanvas = forwardRef<BedroomSceneHandle, BedroomCanvasProps>(
       onMonitorPowerChange: props.onMonitorPowerChange,
       onOpenDesktopApp: props.onOpenDesktopApp,
       onSectionChange: props.onSectionChange,
+      onBookPageChange: props.onBookPageChange,
       onSelectCertificate: props.onSelectCertificate,
       onPerfUpdate: props.onPerfUpdate,
     });
@@ -59,9 +241,66 @@ export const BedroomCanvas = forwardRef<BedroomSceneHandle, BedroomCanvasProps>(
       onMonitorPowerChange: props.onMonitorPowerChange,
       onOpenDesktopApp: props.onOpenDesktopApp,
       onSectionChange: props.onSectionChange,
+      onBookPageChange: props.onBookPageChange,
       onSelectCertificate: props.onSelectCertificate,
       onPerfUpdate: props.onPerfUpdate,
     };
+
+    // Synchronously inject high-priority <link rel="preload"> tags when entering loading state
+    // before the WebGL engine initializes, and defer medium/low tags until idle post-reveal
+    // so secondary gallery certificates do not compete with core GLBs for browser sockets.
+    useLayoutEffect(() => {
+      if (isLoading) {
+        const highPriority = BEDROOM_RESOURCE_PRIORITY_MAP.filter((e) => e.priority === 'high');
+        const added = injectPreloadLinks(highPriority);
+        if (added.length > 0) {
+          preloadLinksRef.current.push(...added);
+        }
+        return;
+      }
+
+      const secondary = BEDROOM_RESOURCE_PRIORITY_MAP.filter((e) => e.priority !== 'high');
+      let cancelled = false;
+      let timerId = 0;
+      let idleId = 0;
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      };
+
+      const injectSecondary = () => {
+        if (cancelled) return;
+        const added = injectPreloadLinks(secondary);
+        if (added.length > 0) {
+          preloadLinksRef.current.push(...added);
+        }
+      };
+
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        if (typeof win.requestIdleCallback === 'function') {
+          idleId = win.requestIdleCallback(injectSecondary, { timeout: 2000 });
+        } else {
+          injectSecondary();
+        }
+      }, 450);
+
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timerId);
+        if (idleId !== 0) win.cancelIdleCallback?.(idleId);
+      };
+    }, [isLoading]);
+
+    useEffect(() => {
+      return () => {
+        const links = preloadLinksRef.current;
+        for (let i = 0; i < links.length; i++) {
+          links[i].remove();
+        }
+        preloadLinksRef.current = [];
+      };
+    }, []);
 
     useEffect(() => {
       const container = containerRef.current;
@@ -81,12 +320,16 @@ export const BedroomCanvas = forwardRef<BedroomSceneHandle, BedroomCanvasProps>(
             callbacksRef.current.onMonitorPowerChange?.(state, bootStartedAtMs),
           onOpenDesktopApp: (appId) => callbacksRef.current.onOpenDesktopApp(appId),
           onSectionChange: (sec) => callbacksRef.current.onSectionChange(sec),
+          onBookPageChange: (pageState) => callbacksRef.current.onBookPageChange?.(pageState),
           onSelectCertificate: (cert, allCerts) =>
             callbacksRef.current.onSelectCertificate(cert, allCerts),
           onPerfUpdate: (metrics) => callbacksRef.current.onPerfUpdate?.(metrics),
           onWebGLError: (reason) => setWebglError(reason),
         });
         controllerRef.current = controller;
+        if (props.occluded) {
+          controller.setOccluded(true);
+        }
       } catch (err) {
         console.error('WebGL initialization failed:', err);
         setWebglError('WebGL is unavailable or disabled in this browser.');
@@ -99,11 +342,17 @@ export const BedroomCanvas = forwardRef<BedroomSceneHandle, BedroomCanvasProps>(
       };
     }, []);
 
+    useEffect(() => {
+      controllerRef.current?.setOccluded(Boolean(props.occluded));
+    }, [props.occluded]);
+
     useImperativeHandle(
       ref,
       () => ({
         focusAboutBook: () => controllerRef.current?.focusAboutBook(),
         focusWorksDesktop: () => controllerRef.current?.focusWorksDesktop(),
+        turnBookPage: (direction: 'next' | 'prev') =>
+          controllerRef.current?.turnBookPage(direction) ?? false,
         setActiveDesktopApp: (appId: DesktopAppId | null) =>
           controllerRef.current?.setActiveDesktopApp(appId),
         syncDesktopState: (state: DesktopSyncedState) =>
@@ -118,6 +367,8 @@ export const BedroomCanvas = forwardRef<BedroomSceneHandle, BedroomCanvasProps>(
         isExploreMode: () => controllerRef.current?.isExploreMode() ?? false,
         setExploreMoveInput: (right: number, forward: number) =>
           controllerRef.current?.setExploreMoveInput(right, forward),
+        toggleExploreFreeLook: () => controllerRef.current?.toggleExploreFreeLook(),
+        setOccluded: (occluded: boolean) => controllerRef.current?.setOccluded(occluded),
         resetCamera: () => controllerRef.current?.resetCamera(),
       }),
       [],
@@ -172,4 +423,4 @@ export const BedroomCanvas = forwardRef<BedroomSceneHandle, BedroomCanvasProps>(
       </>
     );
   },
-);
+));

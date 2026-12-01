@@ -23,8 +23,11 @@ interface PlanarMirrorEntry {
   worldPos: THREE.Vector3;
   worldNorm: THREE.Vector3;
   worldSphere: THREE.Sphere;
+  worldBox: THREE.Box3;
+  worldCorners: [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3];
   halfW: number;
   halfH: number;
+  wasCulled: boolean;
 }
 
 export interface PlanarMirrorsOptions {
@@ -39,12 +42,20 @@ export interface PlanarMirrorsOptions {
 export interface PlanarMirrorsController {
   resize: (rtWidth: number, rtHeight: number) => void;
   invalidate: () => void;
+  isAnyMirrorInFrustum: (camera: THREE.PerspectiveCamera) => boolean;
   render: (
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
     forceDynamic?: boolean,
+    onBeforeRender?: () => void,
+    onAfterRender?: () => void,
   ) => void;
+  warmUp: (
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+  ) => Promise<void>;
   dispose: () => void;
 }
 
@@ -97,6 +108,45 @@ function querySupportedSamples(
   return 0;
 }
 
+function isMirrorInCameraFrustum(
+  pm: PlanarMirrorEntry,
+  cameraPos: THREE.Vector3,
+  projScreenMatrix: THREE.Matrix4,
+  frustum: THREE.Frustum,
+): boolean {
+  if (!pm.mesh.visible) return false;
+  if (pm.hostMesh && !pm.hostMesh.visible) return false;
+
+  // Back-facing / edge-on plane rejection
+  _mView.subVectors(pm.worldPos, cameraPos);
+  if (_mView.dot(pm.worldNorm) >= -1e-4) return false;
+
+  // Tight plane AABB vs camera frustum check
+  if (!frustum.intersectsBox(pm.worldBox)) return false;
+
+  // Exact 4-corner homogeneous clip-space frustum rejection (Cohen-Sutherland 6-plane half-space bitmask)
+  let outAll = 0b111111;
+  for (let ci = 0; ci < 4; ci++) {
+    const wc = pm.worldCorners[ci];
+    _mCorner.set(wc.x, wc.y, wc.z, 1).applyMatrix4(projScreenMatrix);
+    const x = _mCorner.x;
+    const y = _mCorner.y;
+    const z = _mCorner.z;
+    const w = _mCorner.w;
+    let out = 0;
+    if (x < -w) out |= 1;
+    if (x > w) out |= 2;
+    if (y < -w) out |= 4;
+    if (y > w) out |= 8;
+    if (z < -w) out |= 16;
+    if (z > w) out |= 32;
+    outAll &= out;
+    if (outAll === 0) return true;
+  }
+
+  return outAll === 0;
+}
+
 export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsController {
   const {
     roomRoot,
@@ -108,7 +158,8 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
   } = opts;
   const planarMirrors: PlanarMirrorEntry[] = [];
 
-  const maxDim = isSoftwareGl ? 640 : 1024;
+  // Vanity mirror occupies a modest screen footprint; 768px with MSAA stays 2x-4x supersampled with zero visual softening
+  const maxDim = isSoftwareGl ? 512 : 768;
   const supportsHalfFloat =
     !isSoftwareGl &&
     renderer.capabilities.isWebGL2 &&
@@ -188,6 +239,16 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
       Math.hypot(cfg.w, cfg.h) * 0.5 + 0.05,
     );
 
+    const halfW = cfg.w * 0.5;
+    const halfH = cfg.h * 0.5;
+    const worldCorners: [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3] = [
+      new THREE.Vector3(-halfW, -halfH, 0).applyMatrix4(mesh.matrixWorld),
+      new THREE.Vector3(halfW, -halfH, 0).applyMatrix4(mesh.matrixWorld),
+      new THREE.Vector3(halfW, halfH, 0).applyMatrix4(mesh.matrixWorld),
+      new THREE.Vector3(-halfW, halfH, 0).applyMatrix4(mesh.matrixWorld),
+    ];
+    const worldBox = new THREE.Box3().setFromPoints(worldCorners).expandByScalar(0.004);
+
     const vCam = new THREE.PerspectiveCamera();
     vCam.layers.enable(0);
     vCam.layers.enable(1); // Show full Mita (head, face, eyes, hair) in mirrors
@@ -205,8 +266,11 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
       worldPos,
       worldNorm,
       worldSphere,
-      halfW: cfg.w * 0.5,
-      halfH: cfg.h * 0.5,
+      worldBox,
+      worldCorners,
+      halfW,
+      halfH,
+      wasCulled: true,
     });
   }
 
@@ -244,40 +308,91 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
   );
 
   let mirrorCacheValid = false;
+  let culledPoseValid = false;
   const lastCamMatrixElements = new Float32Array(16);
+  const lastCulledCamMatrixElements = new Float32Array(16);
   let lastCamFov = -1;
+  let lastCulledCamFov = -1;
+
+  function matchesCachedCamera(
+    camera: THREE.PerspectiveCamera,
+    cachedElems: Float32Array,
+    cachedFov: number,
+    eps: number,
+  ): boolean {
+    if (Math.abs(camera.fov - cachedFov) >= 1e-4) return false;
+    const elems = camera.matrixWorld.elements;
+    for (let eIdx = 0; eIdx < 16; eIdx++) {
+      if (Math.abs(elems[eIdx] - cachedElems[eIdx]) > eps) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function writeCachedCamera(
+    camera: THREE.PerspectiveCamera,
+    targetElems: Float32Array,
+  ) {
+    const elems = camera.matrixWorld.elements;
+    for (let eIdx = 0; eIdx < 16; eIdx++) {
+      targetElems[eIdx] = elems[eIdx];
+    }
+  }
 
   return {
     resize(newRtWidth: number, newRtHeight: number) {
       const next = computeMirrorDimensions(newRtWidth, newRtHeight, maxDim);
       for (let i = 0; i < planarMirrors.length; i++) {
         planarMirrors[i].rt.setSize(next.width, next.height);
+        planarMirrors[i].wasCulled = true;
       }
       mirrorCacheValid = false;
+      culledPoseValid = false;
     },
     invalidate() {
       mirrorCacheValid = false;
+      culledPoseValid = false;
+    },
+    isAnyMirrorInFrustum(camera: THREE.PerspectiveCamera): boolean {
+      if (planarMirrors.length === 0) return false;
+      camera.updateMatrixWorld();
+      _mCamPos.setFromMatrixPosition(camera.matrixWorld);
+      _mProjScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      _mFrustum.setFromProjectionMatrix(_mProjScreen);
+      for (let i = 0; i < planarMirrors.length; i++) {
+        if (isMirrorInCameraFrustum(planarMirrors[i], _mCamPos, _mProjScreen, _mFrustum)) {
+          return true;
+        }
+      }
+      return false;
     },
     render(
       r: THREE.WebGLRenderer,
       scene: THREE.Scene,
       camera: THREE.PerspectiveCamera,
       forceDynamic = false,
+      onBeforeRender?: () => void,
+      onAfterRender?: () => void,
     ) {
       if (planarMirrors.length === 0) return;
       camera.updateMatrixWorld();
 
-      const matEps = isSoftwareGl ? 1e-4 : 1e-5;
-      if (!forceDynamic && mirrorCacheValid && Math.abs(camera.fov - lastCamFov) < 1e-4) {
-        const elems = camera.matrixWorld.elements;
-        let sameMatrix = true;
-        for (let eIdx = 0; eIdx < 16; eIdx++) {
-          if (Math.abs(elems[eIdx] - lastCamMatrixElements[eIdx]) > matEps) {
-            sameMatrix = false;
-            break;
-          }
+      // Skip redundant mirror re-renders on stationary/sub-pixel frames, keeping separate culled-pose tracking
+      const matEps = isSoftwareGl ? 3e-4 : 2.5e-4;
+      if (!forceDynamic) {
+        if (
+          culledPoseValid &&
+          matchesCachedCamera(camera, lastCulledCamMatrixElements, lastCulledCamFov, 1e-5)
+        ) {
+          return;
         }
-        if (sameMatrix) return;
+        if (
+          mirrorCacheValid &&
+          matchesCachedCamera(camera, lastCamMatrixElements, lastCamFov, matEps)
+        ) {
+          return;
+        }
       }
 
       _mCamPos.setFromMatrixPosition(camera.matrixWorld);
@@ -288,128 +403,254 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
       let prevShadowAuto = false;
       let didRenderAny = false;
 
-      for (let i = 0; i < planarMirrors.length; i++) {
-        const pm = planarMirrors[i];
-        const mPos = pm.worldPos;
-        const mNorm = pm.worldNorm;
+      try {
+        for (let i = 0; i < planarMirrors.length; i++) {
+          const pm = planarMirrors[i];
 
-        // Skip mirrors facing away from camera OR completely outside the camera frustum
-        _mView.subVectors(mPos, _mCamPos);
-        if (_mView.dot(mNorm) > 0) continue;
-        if (!_mFrustum.intersectsSphere(pm.worldSphere)) continue;
-
-        _mView.reflect(mNorm).negate();
-        _mView.add(mPos);
-
-        _mRot.extractRotation(camera.matrixWorld);
-        _mLook.set(0, 0, -1).applyMatrix4(_mRot).add(_mCamPos);
-        _mTarget.subVectors(mPos, _mLook).reflect(mNorm).negate().add(mPos);
-
-        _mUp.set(0, 1, 0).applyMatrix4(_mRot).reflect(mNorm);
-
-        const vc = pm.vCam;
-        vc.position.copy(_mView);
-        vc.up.copy(_mUp);
-        vc.lookAt(_mTarget);
-        vc.far = camera.far;
-        vc.updateMatrixWorld();
-        vc.matrixWorldInverse.copy(vc.matrixWorld).invert();
-        vc.projectionMatrix.copy(camera.projectionMatrix);
-
-        pm.texMatrix.set(
-          0.5, 0.0, 0.0, 0.5,
-          0.0, 0.5, 0.0, 0.5,
-          0.0, 0.0, 0.5, 0.5,
-          0.0, 0.0, 0.0, 1.0,
-        );
-        pm.texMatrix.multiply(vc.projectionMatrix);
-        pm.texMatrix.multiply(vc.matrixWorldInverse);
-        pm.texMatrix.multiply(pm.mesh.matrixWorld);
-
-        // Compute tight screen-space scissor bounds of the mirror quad so high-res MSAA only shades visible mirror pixels
-        let allInFront = true;
-        let minU = Infinity;
-        let maxU = -Infinity;
-        let minV = Infinity;
-        let maxV = -Infinity;
-        for (let ci = 0; ci < 4; ci++) {
-          const cx = ci === 0 || ci === 3 ? -pm.halfW : pm.halfW;
-          const cy = ci < 2 ? -pm.halfH : pm.halfH;
-          _mCorner.set(cx, cy, 0, 1).applyMatrix4(pm.texMatrix);
-          if (_mCorner.w <= 0.001) {
-            allInFront = false;
-            break;
+          // Frustum & orientation culling: skip off-screen, back-facing, or hidden mirrors before any reflection setup/draw
+          if (!isMirrorInCameraFrustum(pm, _mCamPos, _mProjScreen, _mFrustum)) {
+            pm.wasCulled = true;
+            continue;
           }
-          const u = _mCorner.x / _mCorner.w;
-          const v = _mCorner.y / _mCorner.w;
-          if (u < minU) minU = u;
-          if (u > maxU) maxU = u;
-          if (v < minV) minV = v;
-          if (v > maxV) maxV = v;
+
+          const mPos = pm.worldPos;
+          const mNorm = pm.worldNorm;
+
+          _mView.subVectors(mPos, _mCamPos).reflect(mNorm).negate().add(mPos);
+
+          _mRot.extractRotation(camera.matrixWorld);
+          _mLook.set(0, 0, -1).applyMatrix4(_mRot).add(_mCamPos);
+          _mTarget.subVectors(mPos, _mLook).reflect(mNorm).negate().add(mPos);
+
+          _mUp.set(0, 1, 0).applyMatrix4(_mRot).reflect(mNorm);
+
+          const vc = pm.vCam;
+          vc.position.copy(_mView);
+          vc.up.copy(_mUp);
+          vc.lookAt(_mTarget);
+          vc.far = camera.far;
+          vc.updateMatrixWorld();
+          vc.matrixWorldInverse.copy(vc.matrixWorld).invert();
+          vc.projectionMatrix.copy(camera.projectionMatrix);
+
+          pm.texMatrix.set(
+            0.5, 0.0, 0.0, 0.5,
+            0.0, 0.5, 0.0, 0.5,
+            0.0, 0.0, 0.5, 0.5,
+            0.0, 0.0, 0.0, 1.0,
+          );
+          pm.texMatrix.multiply(vc.projectionMatrix);
+          pm.texMatrix.multiply(vc.matrixWorldInverse);
+          pm.texMatrix.multiply(pm.mesh.matrixWorld);
+
+          // Compute tight screen-space scissor bounds of the mirror quad so high-res MSAA only shades visible mirror pixels
+          let allInFront = true;
+          let minU = Infinity;
+          let maxU = -Infinity;
+          let minV = Infinity;
+          let maxV = -Infinity;
+          for (let ci = 0; ci < 4; ci++) {
+            const cx = ci === 0 || ci === 3 ? -pm.halfW : pm.halfW;
+            const cy = ci < 2 ? -pm.halfH : pm.halfH;
+            _mCorner.set(cx, cy, 0, 1).applyMatrix4(pm.texMatrix);
+            if (_mCorner.w <= 0.001) {
+              allInFront = false;
+              break;
+            }
+            const u = _mCorner.x / _mCorner.w;
+            const v = _mCorner.y / _mCorner.w;
+            if (u < minU) minU = u;
+            if (u > maxU) maxU = u;
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+          }
+
+          if (allInFront) {
+            if (maxU <= 0 || minU >= 1 || maxV <= 0 || minV >= 1) {
+              pm.wasCulled = true;
+              continue;
+            }
+            const rtW = pm.rt.width;
+            const rtH = pm.rt.height;
+            const pad = 16;
+            const sx = Math.max(0, Math.floor(Math.max(0, minU) * rtW) - pad);
+            const sy = Math.max(0, Math.floor(Math.max(0, minV) * rtH) - pad);
+            const ex = Math.min(rtW, Math.ceil(Math.min(1, maxU) * rtW) + pad);
+            const ey = Math.min(rtH, Math.ceil(Math.min(1, maxV) * rtH) + pad);
+            if (ex <= sx || ey <= sy) {
+              pm.wasCulled = true;
+              continue;
+            }
+            pm.rt.scissor.set(sx, sy, ex - sx, ey - sy);
+            pm.rt.scissorTest = true;
+          } else {
+            pm.rt.scissorTest = false;
+          }
+
+          pm.wasCulled = false;
+
+          if (!didRenderAny) {
+            prevTarget = r.getRenderTarget();
+            prevShadowAuto = r.shadowMap.autoUpdate;
+            r.shadowMap.autoUpdate = false;
+            didRenderAny = true;
+            onBeforeRender?.();
+          }
+
+          // Oblique near-plane clipping (Lengyel)
+          _mClipPlane.setFromNormalAndCoplanarPoint(mNorm, mPos);
+          _mClipPlane.applyMatrix4(vc.matrixWorldInverse);
+          _mClipVec.set(
+            _mClipPlane.normal.x,
+            _mClipPlane.normal.y,
+            _mClipPlane.normal.z,
+            _mClipPlane.constant,
+          );
+          const proj = vc.projectionMatrix;
+          _mQ.x = (Math.sign(_mClipVec.x) + proj.elements[8]) / proj.elements[0];
+          _mQ.y = (Math.sign(_mClipVec.y) + proj.elements[9]) / proj.elements[5];
+          _mQ.z = -1.0;
+          _mQ.w = (1.0 + proj.elements[10]) / proj.elements[14];
+          _mClipVec.multiplyScalar(2.0 / _mClipVec.dot(_mQ));
+          proj.elements[2] = _mClipVec.x;
+          proj.elements[6] = _mClipVec.y;
+          proj.elements[10] = _mClipVec.z + 1.0 - 0.003;
+          proj.elements[14] = _mClipVec.w;
+
+          pm.mesh.visible = false;
+          if (pm.hostMesh) pm.hostMesh.visible = false;
+          r.setRenderTarget(pm.rt);
+          r.clear();
+          r.render(scene, vc);
+          if (pm.hostMesh) pm.hostMesh.visible = true;
+          pm.mesh.visible = true;
         }
-
-        if (allInFront) {
-          if (maxU <= 0 || minU >= 1 || maxV <= 0 || minV >= 1) continue;
-          const rtW = pm.rt.width;
-          const rtH = pm.rt.height;
-          const pad = 16;
-          const sx = Math.max(0, Math.floor(Math.max(0, minU) * rtW) - pad);
-          const sy = Math.max(0, Math.floor(Math.max(0, minV) * rtH) - pad);
-          const ex = Math.min(rtW, Math.ceil(Math.min(1, maxU) * rtW) + pad);
-          const ey = Math.min(rtH, Math.ceil(Math.min(1, maxV) * rtH) + pad);
-          if (ex <= sx || ey <= sy) continue;
-          pm.rt.scissor.set(sx, sy, ex - sx, ey - sy);
-          pm.rt.scissorTest = true;
-        } else {
-          pm.rt.scissorTest = false;
+      } finally {
+        if (didRenderAny) {
+          onAfterRender?.();
+          r.shadowMap.autoUpdate = prevShadowAuto;
+          r.setRenderTarget(prevTarget);
         }
-
-        if (!didRenderAny) {
-          prevTarget = r.getRenderTarget();
-          prevShadowAuto = r.shadowMap.autoUpdate;
-          r.shadowMap.autoUpdate = false;
-          didRenderAny = true;
-        }
-
-        // Oblique near-plane clipping (Lengyel)
-        _mClipPlane.setFromNormalAndCoplanarPoint(mNorm, mPos);
-        _mClipPlane.applyMatrix4(vc.matrixWorldInverse);
-        _mClipVec.set(
-          _mClipPlane.normal.x,
-          _mClipPlane.normal.y,
-          _mClipPlane.normal.z,
-          _mClipPlane.constant,
-        );
-        const proj = vc.projectionMatrix;
-        _mQ.x = (Math.sign(_mClipVec.x) + proj.elements[8]) / proj.elements[0];
-        _mQ.y = (Math.sign(_mClipVec.y) + proj.elements[9]) / proj.elements[5];
-        _mQ.z = -1.0;
-        _mQ.w = (1.0 + proj.elements[10]) / proj.elements[14];
-        _mClipVec.multiplyScalar(2.0 / _mClipVec.dot(_mQ));
-        proj.elements[2] = _mClipVec.x;
-        proj.elements[6] = _mClipVec.y;
-        proj.elements[10] = _mClipVec.z + 1.0 - 0.003;
-        proj.elements[14] = _mClipVec.w;
-
-        pm.mesh.visible = false;
-        if (pm.hostMesh) pm.hostMesh.visible = false;
-        r.setRenderTarget(pm.rt);
-        r.clear();
-        r.render(scene, vc);
-        if (pm.hostMesh) pm.hostMesh.visible = true;
-        pm.mesh.visible = true;
       }
 
       if (didRenderAny) {
+        writeCachedCamera(camera, lastCamMatrixElements);
+        lastCamFov = camera.fov;
+        mirrorCacheValid = true;
+        culledPoseValid = false;
+      } else {
+        writeCachedCamera(camera, lastCulledCamMatrixElements);
+        lastCulledCamFov = camera.fov;
+        culledPoseValid = true;
+      }
+    },
+    async warmUp(
+      r: THREE.WebGLRenderer,
+      scene: THREE.Scene,
+      camera: THREE.PerspectiveCamera,
+    ) {
+      if (planarMirrors.length === 0) return;
+      const rAny = r as THREE.WebGLRenderer & {
+        compileAsync?: (
+          obj: THREE.Object3D,
+          cam: THREE.Camera,
+          targetScene?: THREE.Scene,
+        ) => Promise<THREE.Object3D>;
+      };
+
+      const prevTarget = r.getRenderTarget();
+      const prevShadowAuto = r.shadowMap.autoUpdate;
+
+      try {
+        for (let i = 0; i < planarMirrors.length; i++) {
+          const pm = planarMirrors[i];
+
+          // 1. Pre-compile the projective rounded-corner mirror ShaderMaterial regardless of camera frustum
+          if (typeof rAny.compileAsync === 'function') {
+            try {
+              await rAny.compileAsync(pm.mesh, camera, scene);
+            } catch {
+              r.compile(pm.mesh, camera, scene);
+            }
+          } else {
+            r.compile(pm.mesh, camera, scene);
+          }
+
+          if (isSoftwareGl) continue;
+
+          // 2. Synthesize a mirror-facing virtual reflection camera + oblique near-plane clip and
+          //    execute a tiny 16x16 scissored pass into pm.rt so the 4x-MSAA HalfFloat FBO,
+          //    resolve target, and Layer 0+1 reflection shaders are 100% warm before the user turns toward the mirror.
+          const mPos = pm.worldPos;
+          const mNorm = pm.worldNorm;
+          const vc = pm.vCam;
+          vc.fov = camera.fov;
+          vc.aspect = camera.aspect;
+          vc.near = camera.near;
+          vc.far = camera.far;
+          vc.updateProjectionMatrix();
+
+          // Reflected virtual camera sits behind the mirror looking out along mNorm
+          vc.position.copy(mPos).addScaledVector(mNorm, -1.15);
+          vc.up.set(0, 1, 0);
+          vc.lookAt(mPos);
+          vc.updateMatrixWorld();
+          vc.matrixWorldInverse.copy(vc.matrixWorld).invert();
+
+          _mClipPlane.setFromNormalAndCoplanarPoint(mNorm, mPos);
+          _mClipPlane.applyMatrix4(vc.matrixWorldInverse);
+          _mClipVec.set(
+            _mClipPlane.normal.x,
+            _mClipPlane.normal.y,
+            _mClipPlane.normal.z,
+            _mClipPlane.constant,
+          );
+          const proj = vc.projectionMatrix;
+          _mQ.x = (Math.sign(_mClipVec.x) + proj.elements[8]) / proj.elements[0];
+          _mQ.y = (Math.sign(_mClipVec.y) + proj.elements[9]) / proj.elements[5];
+          _mQ.z = -1.0;
+          _mQ.w = (1.0 + proj.elements[10]) / proj.elements[14];
+          _mClipVec.multiplyScalar(2.0 / _mClipVec.dot(_mQ));
+          proj.elements[2] = _mClipVec.x;
+          proj.elements[6] = _mClipVec.y;
+          proj.elements[10] = _mClipVec.z + 1.0 - 0.003;
+          proj.elements[14] = _mClipVec.w;
+
+          pm.texMatrix.set(
+            0.5, 0.0, 0.0, 0.5,
+            0.0, 0.5, 0.0, 0.5,
+            0.0, 0.0, 0.5, 0.5,
+            0.0, 0.0, 0.0, 1.0,
+          );
+          pm.texMatrix.multiply(vc.projectionMatrix);
+          pm.texMatrix.multiply(vc.matrixWorldInverse);
+          pm.texMatrix.multiply(pm.mesh.matrixWorld);
+
+          const warmW = Math.min(16, pm.rt.width);
+          const warmH = Math.min(16, pm.rt.height);
+          pm.rt.scissor.set(0, 0, warmW, warmH);
+          pm.rt.scissorTest = true;
+
+          r.shadowMap.autoUpdate = false;
+          pm.mesh.visible = false;
+          if (pm.hostMesh) pm.hostMesh.visible = false;
+          try {
+            r.setRenderTarget(pm.rt);
+            r.clear();
+            r.render(scene, vc);
+          } finally {
+            if (pm.hostMesh) pm.hostMesh.visible = true;
+            pm.mesh.visible = true;
+            pm.rt.scissorTest = false;
+          }
+        }
+      } finally {
         r.shadowMap.autoUpdate = prevShadowAuto;
         r.setRenderTarget(prevTarget);
+        mirrorCacheValid = false;
+        culledPoseValid = false;
+        lastCamFov = -1;
       }
-      const elems = camera.matrixWorld.elements;
-      for (let eIdx = 0; eIdx < 16; eIdx++) {
-        lastCamMatrixElements[eIdx] = elems[eIdx];
-      }
-      lastCamFov = camera.fov;
-      mirrorCacheValid = true;
     },
     dispose() {
       planarMirrors.forEach((pm) => {

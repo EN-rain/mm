@@ -1,6 +1,4 @@
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type {
   BedroomSceneHandle,
@@ -34,7 +32,23 @@ import {
 } from './mobileCamera';
 
 import { acquireWebGLContext } from './webglBackend';
-import { formatMegabytes, preloadStartupAssets } from './assetPreloader';
+import {
+  CORE_PRELOAD_ASSETS,
+  SECONDARY_PRELOAD_ASSETS,
+  formatMegabytes,
+  preloadStartupAssets,
+} from './assetPreloader';
+import { createGltfLoader } from './gltfLoaderFactory';
+import {
+  runShaderWarmupSequence,
+  warmUpObjectShadersAndTextures,
+} from './shaderWarmup';
+
+function yieldToMain(): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, 0);
+  });
+}
 
 type CameraMode = 'default' | 'bookOpen' | 'works' | 'explore';
 
@@ -54,7 +68,6 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private scene: THREE.Scene;
   private renderer: THREE.WebGLRenderer;
   private camera: THREE.PerspectiveCamera;
-  private controls: OrbitControls;
   private postProcess: PostProcessPipeline;
   private dustMotes: THREE.Points;
   private moteGeo: THREE.BufferGeometry;
@@ -64,6 +77,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
   private normalMatFront: THREE.MeshNormalMaterial;
   private normalMatDouble: THREE.MeshNormalMaterial;
+  private normalMaskMat: THREE.ShaderMaterial;
   private roomRoot: THREE.Object3D | null = null;
   private doorGroup: THREE.Group | null = null;
   private windowSun: THREE.SpotLight;
@@ -105,6 +119,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private timerId = 0;
   private lastFrameTime = performance.now();
   private isTabHidden = false;
+  private isOccluded = false;
   private disposed = false;
   private worksSettledFrames = 0;
   private idleSettledFrames = 0;
@@ -113,6 +128,9 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private avatarPreloadTimerId = 0;
   private avatarWarmupTimerId = 0;
   private loadFinishTimerId = 0;
+  private secondaryTimerIds: number[] = [];
+  private propRevealRafIds = new Set<number>();
+  private maxAniso = 4;
   private preloadAbort = new AbortController();
   private sceneLoaded = false;
   private statueMeshes: THREE.Mesh[] = [];
@@ -126,42 +144,35 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private lastEmittedFps = -1;
   private lastEmittedCpu = -1;
 
+  private isNavTransitionActive = (): boolean => {
+    const phoneProg = this.phoneRig?.getProgress() ?? 0;
+    const isPhoneAnimating = phoneProg > 0.005 && phoneProg < 0.995;
+    return (
+      this.camFly !== null ||
+      (this.bookRig?.isAnimating() ?? false) ||
+      isPhoneAnimating ||
+      this.monitorOS?.getPowerState() === 'booting'
+    );
+  };
+
   private warmUpAvatarShaders(avatarGroup: THREE.Group) {
     if (this.disposed || this.isSoftwareGl) return;
     const runWarmup = () => {
       if (this.disposed) return;
-      const wasVisible = avatarGroup.visible;
-      const hadLayer1 = this.camera.layers.isEnabled(1);
-      avatarGroup.visible = true;
-      this.camera.layers.enable(1);
-      const rAny = this.renderer as THREE.WebGLRenderer & {
-        compileAsync?: (
-          obj: THREE.Object3D,
-          cam: THREE.Camera,
-          targetScene?: THREE.Scene,
-        ) => Promise<THREE.Object3D>;
-      };
-      const restore = () => {
-        if (!this.isExploreMode()) {
-          avatarGroup.visible = wasVisible;
-        }
-        if (!hadLayer1) {
-          this.camera.layers.disable(1);
-        }
-      };
-      try {
-        if (typeof rAny.compileAsync === 'function') {
-          void rAny
-            .compileAsync(avatarGroup, this.camera, this.scene)
-            .catch(() => undefined)
-            .finally(restore);
-          return;
-        }
-        this.renderer.compile(avatarGroup, this.camera, this.scene);
-      } catch {
-        // Ignore shader pre-warm failures on constrained contexts
-      }
-      restore();
+      void warmUpObjectShadersAndTextures(
+        this.renderer,
+        avatarGroup,
+        this.camera,
+        this.scene,
+        {
+          isSoftwareGl: this.isSoftwareGl,
+          isDisposed: () => this.disposed,
+          shouldPause: this.isNavTransitionActive,
+          forceVisible: !this.isExploreMode(),
+          enableLayer: 1,
+          textureBatchSize: 4,
+        },
+      );
     };
 
     const w = window as Window & {
@@ -248,7 +259,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
     );
     this.container.appendChild(this.renderer.domElement);
 
-    // Camera & OrbitControls (locked to hover parallax / scripted views)
+    // Camera (driven by hover parallax, scripted views, and Explore mode)
     this.camera = new THREE.PerspectiveCamera(
       getBaseCameraFov(window.innerWidth, window.innerHeight),
       window.innerWidth / window.innerHeight,
@@ -258,13 +269,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
     this.camera.layers.enable(2);
     this.scene.add(this.camera);
     this.camera.position.copy(this.defaultCamPos);
-
-    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.enabled = false;
-    this.controls.enableRotate = false;
-    this.controls.enableZoom = false;
-    this.controls.enablePan = false;
-    this.controls.target.copy(this.defaultCamTarget);
+    this.camera.lookAt(this.defaultCamTarget);
 
     // Post-processing pipeline
     const rtWidth = Math.max(1, Math.floor(window.innerWidth * dpr));
@@ -358,19 +363,35 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
     this.normalMatFront = new THREE.MeshNormalMaterial({ side: THREE.FrontSide });
     this.normalMatDouble = new THREE.MeshNormalMaterial({ side: THREE.DoubleSide });
+    this.normalMaskMat = new THREE.ShaderMaterial({
+      vertexShader: /* glsl */ `
+        void main() {
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        void main() {
+          gl_FragColor = vec4(0.5, 0.5, 1.0, 1.0);
+        }
+      `,
+      side: THREE.DoubleSide,
+      depthTest: true,
+      depthWrite: true,
+      transparent: false,
+    });
 
     this.bindEvents();
     this.loadRoom();
   }
 
   private bindEvents() {
-    window.addEventListener('pointermove', this.onWindowPointerMove);
-    window.addEventListener('pointerleave', this.onWindowPointerLeave);
-    window.addEventListener('resize', this.onResize);
+    window.addEventListener('pointermove', this.onWindowPointerMove, { passive: true });
+    window.addEventListener('pointerleave', this.onWindowPointerLeave, { passive: true });
+    window.addEventListener('resize', this.onResize, { passive: true });
     document.addEventListener('visibilitychange', this.onVisibilityChange);
-    this.renderer.domElement.addEventListener('pointerdown', this.onCanvasPointerDown);
-    this.renderer.domElement.addEventListener('pointerup', this.onCanvasPointerUp);
-    this.renderer.domElement.addEventListener('pointermove', this.onCanvasPointerMove);
+    this.renderer.domElement.addEventListener('pointerdown', this.onCanvasPointerDown, { passive: true });
+    this.renderer.domElement.addEventListener('pointerup', this.onCanvasPointerUp, { passive: true });
+    this.renderer.domElement.addEventListener('pointermove', this.onCanvasPointerMove, { passive: true });
   }
 
   private onVisibilityChange = () => {
@@ -406,6 +427,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private onCanvasPointerDown = (e: PointerEvent) => {
     this.downX = e.clientX;
     this.downY = e.clientY;
+    this.idleSettledFrames = 0;
     this.wakeFromSoftwareIdle();
   };
 
@@ -452,16 +474,18 @@ export class BedroomSceneController implements BedroomSceneHandle {
     }
 
     // 2. Desktop Monitor OS icons (interactive in Default and Explore; in Works mode DesktopMonitorOverlay handles all clicks)
-    if (this.camMode !== 'works' && this.monitorOS?.handlePointerUp(px, py)) {
-      return;
-    }
-
-    // Clicking anywhere on the monitor screen while viewing the 3D world zooms into Works desktop mode
-    if (this.camMode !== 'works' && this.monitorOS?.hitScreen(px, py)) {
-      if (this.isExploreMode()) this.setExploreMode(false, true);
-      this.setPhoneContactsOpen(false);
-      this.focusWorksDesktop();
-      return;
+    if (this.camMode !== 'works' && this.monitorOS) {
+      const monHit = this.monitorOS.inspectPointerUp(px, py);
+      if (monHit.handledIcon) {
+        return;
+      }
+      // Clicking anywhere on the monitor screen while viewing the 3D world zooms into Works desktop mode
+      if (monHit.hitScreen) {
+        if (this.isExploreMode()) this.setExploreMode(false, true);
+        this.setPhoneContactsOpen(false);
+        this.focusWorksDesktop();
+        return;
+      }
     }
 
     // 3. Hardcover Book
@@ -498,15 +522,15 @@ export class BedroomSceneController implements BedroomSceneHandle {
     this.statuePointer.y = -((clientY - rect.top) / h) * 2 + 1;
     this.statueRaycaster.setFromCamera(this.statuePointer, this.camera);
     if (
-      this.statueMeshes.length > 0 &&
-      this.statueRaycaster.intersectObjects(this.statueMeshes, false).length > 0
+      this.statueHitBox &&
+      this.statueRaycaster.ray.intersectBox(this.statueHitBox, this.statueHitPoint) === null
     ) {
-      return true;
+      return false;
     }
-    if (this.statueHitBox) {
-      return this.statueRaycaster.ray.intersectBox(this.statueHitBox, this.statueHitPoint) !== null;
+    if (this.statueMeshes.length > 0) {
+      return this.statueRaycaster.intersectObjects(this.statueMeshes, false).length > 0;
     }
-    return false;
+    return this.statueHitBox !== null;
   }
 
   private onCanvasPointerMove = (e: PointerEvent) => {
@@ -534,14 +558,12 @@ export class BedroomSceneController implements BedroomSceneHandle {
       return;
     }
 
-    const hitMonitorIcon =
-      this.camMode !== 'bookOpen' && this.camMode !== 'works'
-        ? (this.monitorOS?.handlePointerMove(px, py) ?? false)
-        : false;
-    const hitMonitorScreen =
-      !hitMonitorIcon && this.camMode !== 'works' && this.camMode !== 'bookOpen'
-        ? (this.monitorOS?.hitScreen(px, py) ?? false)
-        : false;
+    const monHover =
+      this.camMode !== 'bookOpen' && this.camMode !== 'works' && this.monitorOS
+        ? this.monitorOS.inspectPointerMove(px, py)
+        : { hitScreen: false, hitIcon: false };
+    const hitMonitorIcon = monHover.hitIcon;
+    const hitMonitorScreen = !hitMonitorIcon && monHover.hitScreen;
     const hitCert =
       !hitMonitorIcon && !hitMonitorScreen && this.camMode === 'bookOpen' && this.bookRig
         ? this.bookRig.hitCertificate(px, py) !== null
@@ -611,8 +633,6 @@ export class BedroomSceneController implements BedroomSceneHandle {
         this.baseCamTarget.copy(adapted.target);
         this.camera.position.copy(adapted.pos);
         this.camera.lookAt(adapted.target);
-        this.controls.target.copy(adapted.target);
-        this.controls.update();
       }
     }
     this.renderer.setPixelRatio(p);
@@ -635,6 +655,350 @@ export class BedroomSceneController implements BedroomSceneHandle {
     };
   }
 
+  private animateSecondaryPropSettle(root: THREE.Object3D, freezeAfter = true) {
+    if (this.disposed) return;
+    const targetScale = root.scale.clone();
+    const startScale = 0.92;
+    const durationMs = 220;
+    const startNow = performance.now();
+
+    root.matrixAutoUpdate = true;
+    root.scale.copy(targetScale).multiplyScalar(startScale);
+    root.updateMatrixWorld(true);
+    this.markSceneDirty();
+
+    let rafId = 0;
+    const step = (now: number) => {
+      this.propRevealRafIds.delete(rafId);
+      if (this.disposed) return;
+      const t = Math.min(1, Math.max(0, (now - startNow) / durationMs));
+      const eased = 1 - Math.pow(1 - t, 3);
+      const s = startScale + (1 - startScale) * eased;
+      root.scale.copy(targetScale).multiplyScalar(s);
+      root.updateMatrixWorld(true);
+      this.markSceneDirty();
+
+      if (t < 1) {
+        rafId = requestAnimationFrame(step);
+        this.propRevealRafIds.add(rafId);
+      } else {
+        root.scale.copy(targetScale);
+        root.updateMatrixWorld(true);
+        if (freezeAfter) {
+          root.traverse((obj) => {
+            obj.matrixAutoUpdate = false;
+          });
+        }
+        this.markSceneDirty();
+      }
+    };
+
+    rafId = requestAnimationFrame(step);
+    this.propRevealRafIds.add(rafId);
+  }
+
+  private ensurePhoneRig() {
+    if (this.phoneRig || this.disposed) return;
+    this.phoneRig = createPhoneRig({
+      camera: this.camera,
+      domElement: this.renderer.domElement,
+      maxAniso: this.maxAniso,
+      normalMaskMat: this.normalMaskMat,
+      meshEntries: this.meshEntries,
+      normalPassHidden: this.normalPassHidden,
+      onDismiss: () => {
+        this.markSceneDirty();
+        this.callbacks.onPhoneOpenChange(false);
+      },
+      onOpenLetterPrompt: () => {
+        if (document.pointerLockElement) {
+          document.exitPointerLock();
+        }
+        this.callbacks.onOpenLetterPrompt?.();
+      },
+      getBaseFov: () => getBaseCameraFov(window.innerWidth, window.innerHeight),
+      getViewportSize: () => ({ width: window.innerWidth, height: window.innerHeight }),
+      onAssetReady: (phoneRoot) => {
+        if (this.disposed) return;
+        void warmUpObjectShadersAndTextures(
+          this.renderer,
+          phoneRoot,
+          this.camera,
+          this.scene,
+          {
+            isSoftwareGl: this.isSoftwareGl,
+            isDisposed: () => this.disposed,
+            shouldPause: this.isNavTransitionActive,
+            forceVisible: true,
+            enableLayer: 2,
+            textureBatchSize: 4,
+          },
+        );
+      },
+    });
+  }
+
+  private streamSecondaryProps(roomRoot: THREE.Object3D, maxAniso: number) {
+    if (this.disposed) return;
+    const secondaryGltfLoader = createGltfLoader();
+
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    };
+    const scheduleIdleStep = (delayMs: number, fn: () => void, idleTimeout = 900) => {
+      const attempt = () => {
+        if (this.disposed) return;
+        if (this.isNavTransitionActive()) {
+          const retryId = window.setTimeout(attempt, 180);
+          this.secondaryTimerIds.push(retryId);
+          return;
+        }
+        if (typeof w.requestIdleCallback === 'function') {
+          w.requestIdleCallback(() => {
+            if (this.disposed) return;
+            if (this.isNavTransitionActive()) {
+              const retryId = window.setTimeout(attempt, 180);
+              this.secondaryTimerIds.push(retryId);
+              return;
+            }
+            fn();
+          }, { timeout: idleTimeout });
+        } else {
+          fn();
+        }
+      };
+      const id = window.setTimeout(attempt, delayMs);
+      this.secondaryTimerIds.push(id);
+    };
+
+    // Batch 1 (visible near initial kotatsu framing): teacup + sunlit windowsill statue, warmed off-frame before attaching
+    scheduleIdleStep(260, () => {
+      this.kotatsuRig?.loadTeacup();
+
+      secondaryGltfLoader.load(
+        '/assets/raiden_shogun_statue.glb',
+        (statueGltf) => {
+          if (this.disposed) return;
+          void (async () => {
+            const statueRoot = statueGltf.scene;
+            const statueScale = 0.082;
+            statueRoot.scale.setScalar(statueScale);
+            // Raw minY of statue is 0.037; place base flush with windowsill floor Y = 0.657 at X = -2.49, Z = 0.06
+            statueRoot.position.set(-2.49, 0.657 - 0.037 * statueScale, 0.06);
+            statueRoot.rotation.y = Math.PI / 2;
+
+            const statueMatCache = new Map<string, THREE.MeshLambertMaterial>();
+            statueRoot.traverse((obj) => {
+              const m = obj as THREE.Mesh;
+              if (!m.isMesh) return;
+              const rawMats = Array.isArray(m.material) ? m.material : [m.material];
+              const isArr = Array.isArray(m.material);
+              const litMats: THREE.Material[] = [];
+              const normalMats: THREE.Material[] = [];
+
+              for (let i = 0; i < rawMats.length; i++) {
+                const oldMat = rawMats[i] as THREE.MeshStandardMaterial & {
+                  map?: THREE.Texture | null;
+                };
+                let lambert = oldMat ? statueMatCache.get(oldMat.uuid) : undefined;
+                if (!lambert) {
+                  if (oldMat?.map) {
+                    oldMat.map.colorSpace = THREE.SRGBColorSpace;
+                    oldMat.map.anisotropy = Math.min(maxAniso, 16);
+                  }
+                  lambert = new THREE.MeshLambertMaterial({
+                    name: oldMat?.name || 'raiden_statue_mat',
+                    map: oldMat?.map || null,
+                    color: linearHex(0xfff8fc),
+                    side: THREE.DoubleSide,
+                  });
+                  if (oldMat) statueMatCache.set(oldMat.uuid, lambert);
+                }
+                litMats.push(lambert);
+                normalMats.push(this.normalMatDouble);
+              }
+
+              m.material = isArr ? litMats : litMats[0];
+              m.castShadow = true;
+              m.receiveShadow = true;
+              this.meshEntries.push({
+                mesh: m,
+                isArray: isArr,
+                litMats,
+                normalMats,
+              });
+              this.statueMeshes.push(m);
+            });
+
+            await warmUpObjectShadersAndTextures(
+              this.renderer,
+              statueRoot,
+              this.camera,
+              this.scene,
+              {
+                isSoftwareGl: this.isSoftwareGl,
+                isDisposed: () => this.disposed,
+                shouldPause: this.isNavTransitionActive,
+                textureBatchSize: 4,
+              },
+            );
+            if (this.disposed) return;
+
+            roomRoot.add(statueRoot);
+            statueRoot.updateMatrixWorld(true);
+            this.statueHitBox = new THREE.Box3().setFromObject(statueRoot).expandByScalar(0.035);
+            this.animateSecondaryPropSettle(statueRoot, true);
+            if (!this.isSoftwareGl) {
+              this.renderer.shadowMap.needsUpdate = true;
+            }
+            this.planarMirrors?.invalidate();
+            this.markSceneDirty();
+          })();
+        },
+        undefined,
+        (err) => {
+          console.error('Raiden Shogun statue GLB load error:', err);
+        },
+      );
+    }, 350);
+
+    // Off-screen Stage 2 batches wait until the 1.85s sakura intro reveal settles so the first 2 seconds stay 60fps
+    // Batch 2: Beveled wall gallery frames
+    scheduleIdleStep(2100, () => {
+      this.wallFramesRig = createWallFramesRig({
+        roomRoot,
+        maxAniso,
+        normalMatFront: this.normalMatFront,
+        meshEntries: this.meshEntries,
+        shouldPause: this.isNavTransitionActive,
+        onTextureReady: (tex) => {
+          if (!this.disposed && !this.isSoftwareGl && typeof this.renderer.initTexture === 'function') {
+            try {
+              this.renderer.initTexture(tex);
+            } catch {
+              // Ignore incomplete textures
+            }
+          }
+        },
+        onAssetLoaded: () => {
+          this.planarMirrors?.invalidate();
+          this.markSceneDirty();
+        },
+      });
+      const wallFramesGlass = roomRoot.getObjectByName('wall_frames_glass_merged');
+      if (wallFramesGlass) this.normalPassHidden.push(wallFramesGlass);
+    });
+
+    // Batch 3: Entryway bench slipper GLBs (cabinet & bench frame already mounted in Stage 1)
+    scheduleIdleStep(2350, () => {
+      this.cornerPropsRig?.loadSlippers();
+    });
+
+    // Batch 4: Desktop spatial speaker
+    scheduleIdleStep(2600, () => {
+      secondaryGltfLoader.load(
+        '/assets/speaker.glb',
+        (speakerGltf) => {
+          if (this.disposed) return;
+          void (async () => {
+            const spRoot = speakerGltf.scene;
+            const speakerScale = 0.44;
+            const translatedPosAttrs = new Set<THREE.BufferAttribute>();
+            spRoot.traverse((obj) => {
+              const m = obj as THREE.Mesh;
+              if (m.isMesh && m.geometry) {
+                const posAttr = m.geometry.getAttribute('position') as
+                  | THREE.BufferAttribute
+                  | undefined;
+                if (posAttr && !translatedPosAttrs.has(posAttr)) {
+                  translatedPosAttrs.add(posAttr);
+                  m.geometry.translate(-0.074, 0, 0.074);
+                  m.geometry.computeBoundingBox();
+                  m.geometry.computeBoundingSphere();
+                }
+              }
+            });
+
+            spRoot.name = 'desk_speaker_small';
+            spRoot.scale.setScalar(speakerScale);
+            spRoot.position.set(-1.36, 0.683, -2.08);
+            spRoot.rotation.y = 0.28;
+
+            const speakerMatCache = new Map<string, THREE.MeshLambertMaterial>();
+            spRoot.traverse((obj) => {
+              const m = obj as THREE.Mesh;
+              if (!m.isMesh) return;
+              const rawMats = Array.isArray(m.material) ? m.material : [m.material];
+              const isArr = Array.isArray(m.material);
+              const litMats: THREE.Material[] = [];
+              const normalMats: THREE.Material[] = [];
+
+              for (let i = 0; i < rawMats.length; i++) {
+                const oldMat = rawMats[i] as THREE.MeshStandardMaterial;
+                let lambert = oldMat ? speakerMatCache.get(oldMat.uuid) : undefined;
+                if (!lambert) {
+                  const matName = (oldMat?.name || '').toLowerCase();
+                  const col = matName.includes('metal')
+                    ? linearHex(0x88929e)
+                    : linearHex(0x282a30);
+                  lambert = new THREE.MeshLambertMaterial({
+                    name: `speaker_${oldMat?.name || i}`,
+                    color: col,
+                    side: THREE.DoubleSide,
+                  });
+                  if (oldMat) speakerMatCache.set(oldMat.uuid, lambert);
+                }
+                litMats.push(lambert);
+                normalMats.push(this.normalMatDouble);
+              }
+
+              m.material = isArr ? litMats : litMats[0];
+              m.castShadow = false;
+              m.receiveShadow = true;
+              this.meshEntries.push({
+                mesh: m,
+                isArray: isArr,
+                litMats,
+                normalMats,
+              });
+            });
+
+            await warmUpObjectShadersAndTextures(
+              this.renderer,
+              spRoot,
+              this.camera,
+              this.scene,
+              {
+                isSoftwareGl: this.isSoftwareGl,
+                isDisposed: () => this.disposed,
+                shouldPause: this.isNavTransitionActive,
+                textureBatchSize: 4,
+              },
+            );
+            if (this.disposed) return;
+
+            roomRoot.add(spRoot);
+            spRoot.updateMatrixWorld(true);
+            const speakerWorldPos = new THREE.Vector3(0, 0.06, 0).applyMatrix4(spRoot.matrixWorld);
+            speakerSpatialAudio.setSpeakerWorldPosition(speakerWorldPos, 0.28);
+            this.animateSecondaryPropSettle(spRoot, true);
+            this.planarMirrors?.invalidate();
+            this.markSceneDirty();
+          })();
+        },
+        undefined,
+        (err) => {
+          console.error('Desktop speaker GLB load error:', err);
+        },
+      );
+    });
+
+    // Batch 5: Pre-initialize & warm interactive Contacts smartphone rig in idle background so clicking Contacts is instant
+    scheduleIdleStep(950, () => {
+      this.ensurePhoneRig();
+    });
+  }
+
   private loadRoom() {
     this.callbacks.onProgress(0, 'Preparing 3D assets...');
     // Software WebGL emulates anisotropic filtering in CPU loops (up to 8x texel fetches/fragment);
@@ -644,6 +1008,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
       : this.renderer.capabilities.getMaxAnisotropy
         ? this.renderer.capabilities.getMaxAnisotropy()
         : 4;
+    this.maxAniso = maxAniso;
 
     void (async () => {
       let lastReportedPct = 0;
@@ -654,26 +1019,49 @@ export class BedroomSceneController implements BedroomSceneHandle {
         this.callbacks.onProgress(clamped, label);
       };
 
-      // Phase 1 (0% -> 72%): Real streaming download of all startup 3D GLBs and textures into THREE.Cache
-      await preloadStartupAssets((snap) => {
-        const pct = Math.round(snap.fraction * 72);
-        const label = `Preloading ${snap.activeLabel.toLowerCase()} (${formatMegabytes(snap.loadedBytes)} / ${formatMegabytes(snap.totalBytes)} MB)`;
-        emitMonotonicProgress(pct, label);
-      }, this.preloadAbort.signal);
+      // Stage 1 (0% -> 72%): Real streaming download of compressed core bedroom architecture & centerpiece furniture
+      await preloadStartupAssets(
+        (snap) => {
+          const pct = Math.round(snap.fraction * 72);
+          const label = `Preloading ${snap.activeLabel.toLowerCase()} (${formatMegabytes(snap.loadedBytes)} / ${formatMegabytes(snap.totalBytes)} MB)`;
+          emitMonotonicProgress(pct, label);
+        },
+        this.preloadAbort.signal,
+        CORE_PRELOAD_ASSETS,
+      );
 
       if (this.disposed) return;
-      emitMonotonicProgress(74, 'Parsing bedroom architecture...');
 
-      // Phase 2 (74% -> 95%): Parse core room + all furniture/art rigs through one shared LoadingManager
+      // Quietly prefetch Stage 2 prop bytes over the network into THREE.Cache while Stage 1 assembles (pure I/O)
+      void preloadStartupAssets(
+        () => undefined,
+        this.preloadAbort.signal,
+        SECONDARY_PRELOAD_ASSETS,
+      );
+
+      emitMonotonicProgress(74, 'Parsing bedroom architecture...');
+      await yieldToMain();
+      if (this.disposed) return;
+
+      // Stage 1 Assembly (74% -> 90%): Core room + window sky + kotatsu centerpiece + upright piano
       const rigManager = new THREE.LoadingManager();
       let sceneFinalized = false;
+      let rigAssetsReady = false;
+      let rigsConstructed = false;
 
-      const finalizeLoadedScene = () => {
+      const tryFinalize = () => {
+        if (rigAssetsReady && rigsConstructed) {
+          void finalizeLoadedScene();
+        }
+      };
+
+      const finalizeLoadedScene = async () => {
         if (sceneFinalized || this.disposed) return;
         sceneFinalized = true;
         window.clearTimeout(this.loadFinishTimerId);
 
-        emitMonotonicProgress(96, 'Compiling shaders & first frame...');
+        await this.medicalShelfRig?.waitReady();
+        if (this.disposed) return;
 
         // Freeze static room/monitor/mirror world matrices so Three.js skips 110+ matrix recomposes every frame
         if (this.roomRoot) {
@@ -683,16 +1071,39 @@ export class BedroomSceneController implements BedroomSceneHandle {
           });
         }
 
-        // Bake the static windowsill shadow map once and pre-compile GPU shaders during load
-        if (!this.isSoftwareGl) {
-          this.renderer.shadowMap.needsUpdate = true;
-          this.renderer.compile(this.scene, this.camera);
-        }
+        // Pre-position rigs & uniforms before shader warm-up so every pass warms with accurate matrices
+        const warmupNowSec = performance.now() * 0.001;
+        this.moteMat.uniforms.uTime.value = warmupNowSec;
+        this.kotatsuRig?.update(warmupNowSec);
+        this.bookRig?.update(0);
+        this.updateCameraFlyAndParallax(0, 0);
 
-        // Render the first complete 3D frame before dismissing the loading overlay so nothing pops in
+        // Multi-stage GPU Shader Warm-Up (90% -> 99%):
+        // Compiles scene lit/shadow shaders, uploads all room textures (including off-frustum),
+        // compiles & warms cel-shading view-space normal outline + 5 post-process passes,
+        // compiles & warms the planar mirror shader + 4x-MSAA reflection FBO, and flushes GPU queue.
+        await runShaderWarmupSequence({
+          renderer: this.renderer,
+          scene: this.scene,
+          camera: this.camera,
+          postProcess: this.postProcess,
+          planarMirrors: this.planarMirrors,
+          meshEntries: this.meshEntries,
+          dustMotes: this.dustMotes,
+          normalPassHidden: this.normalPassHidden,
+          isSoftwareGl: this.isSoftwareGl,
+          isDisposed: () => this.disposed,
+          startPct: 90,
+          endPct: 99,
+          onStageProgress: (pct, label) => emitMonotonicProgress(pct, label),
+        });
+        if (this.disposed) return;
+
+        // Render the real first frame at the initial camera pose on a 100% warm GPU before dismissing the loader
         this.markSceneDirty();
-        this.moteMat.uniforms.uTime.value = performance.now() * 0.001;
-        this.kotatsuRig?.update(performance.now() * 0.001);
+        const readyNowSec = performance.now() * 0.001;
+        this.moteMat.uniforms.uTime.value = readyNowSec;
+        this.kotatsuRig?.update(readyNowSec);
         this.bookRig?.update(0);
         this.updateCameraFlyAndParallax(0, 0);
         this.renderScene();
@@ -706,168 +1117,201 @@ export class BedroomSceneController implements BedroomSceneHandle {
         requestAnimationFrame(() => {
           if (!this.disposed) {
             this.callbacks.onLoaded();
+            // Stage 2: Stream secondary decorative props smoothly in post-reveal idle slices
+            if (this.roomRoot) {
+              this.streamSecondaryProps(this.roomRoot, maxAniso);
+            }
           }
         });
 
-        // Preload Explore avatar & warm up shaders cleanly in background so entering Explore never stalls
+        // Preload avatar in background after reveal so entering Explore mode is instant
         this.avatarPreloadTimerId = window.setTimeout(() => {
           if (!this.disposed) {
             this.exploreCtrl?.preload();
           }
-        }, 900);
+        }, 750);
       };
 
       rigManager.onProgress = (_url, itemsLoaded, itemsTotal) => {
         if (this.disposed || sceneFinalized) return;
         const frac = itemsTotal > 0 ? itemsLoaded / itemsTotal : 1;
-        const pct = 75 + Math.round(frac * 20);
-        emitMonotonicProgress(pct, `Assembling room & props (${itemsLoaded}/${itemsTotal})...`);
+        const pct = 75 + Math.round(frac * 15);
+        emitMonotonicProgress(pct, `Assembling room & furniture (${itemsLoaded}/${itemsTotal})...`);
       };
       rigManager.onLoad = () => {
-        finalizeLoadedScene();
+        rigAssetsReady = true;
+        tryFinalize();
       };
 
-      const coreGltfLoader = new GLTFLoader();
-      const gltfLoader = new GLTFLoader(rigManager);
+      const coreGltfLoader = createGltfLoader();
       coreGltfLoader.load(
         '/assets/mita_bedroom.glb',
         (gltf) => {
           if (this.disposed) return;
-          emitMonotonicProgress(76, 'Building lighting & interactive book...');
+          void (async () => {
+            emitMonotonicProgress(76, 'Building lighting & interactive book...');
 
         const roomRoot = gltf.scene;
         this.roomRoot = roomRoot;
         let doorTexture: THREE.Texture | null = null;
         const replacedSrcTextures = new Set<THREE.Texture>();
-
+        const convertedMatCache = new Map<string, THREE.MeshLambertMaterial>();
+        const oldMatsToDispose = new Set<THREE.Material>();
+        const roomMeshes: THREE.Mesh[] = [];
         roomRoot.traverse((obj) => {
           if ((obj as THREE.Mesh).isMesh) {
-            const mesh = obj as THREE.Mesh;
-            const isArray = Array.isArray(mesh.material);
-            const rawMats = isArray
-              ? (mesh.material as THREE.Material[])
-              : [mesh.material as THREE.Material];
-            const litMats: THREE.Material[] = [];
-            const normalMats: THREE.Material[] = [];
-            let isShellObj = false;
-            let skipShadowCast = false;
-
-            for (let i = 0; i < rawMats.length; i++) {
-              const oldMat = rawMats[i] as THREE.MeshStandardMaterial | undefined;
-              const isShell = !!(oldMat && oldMat.side === THREE.FrontSide);
-              const mName = (oldMat && oldMat.name ? oldMat.name : '').toLowerCase();
-              if (isShell) isShellObj = true;
-              if (
-                mName === 'window' ||
-                mName === 'window room' ||
-                mName === 'picture 2' ||
-                mName === 'hanging light' ||
-                mName === 'socket' ||
-                mName === 'switch' ||
-                mName === 'plug' ||
-                mName === 'mat_70' ||
-                mName === 'mat_123' ||
-                mName === 'mat_125' ||
-                mName === 'mat_145' ||
-                mName === 'mat_72' ||
-                mName === 'mat_75' ||
-                mName === 'mat_164'
-              ) {
-                skipShadowCast = true;
-              }
-
-              if (oldMat) {
-                const isWallpaperMat = mName === 'mat_67';
-                const isCurtainMat = mName === 'mat_70';
-                const isPinkObjectMat = BedroomSceneController.PINK_OBJECT_MATS.has(mName);
-                let customMap: THREE.Texture | null = null;
-
-                if (isWallpaperMat) {
-                  if (oldMat.map) oldMat.map.dispose();
-                  customMap = this.buildDoodleWallTexture(Math.min(maxAniso, 8));
-                } else if (isCurtainMat) {
-                  customMap = this.buildContrastCurtainTexture(
-                    oldMat.map ?? null,
-                    Math.min(maxAniso, 8),
-                  );
-                  if (oldMat.map) oldMat.map.dispose();
-                } else if (isPinkObjectMat && oldMat.map) {
-                  customMap = this.buildPinkObjectNaturalTexture(
-                    oldMat.map,
-                    mName,
-                    Math.min(maxAniso, 8),
-                  );
-                  if (customMap !== oldMat.map) {
-                    replacedSrcTextures.add(oldMat.map);
-                  }
-                } else if (oldMat.map) {
-                  oldMat.map.anisotropy = Math.min(maxAniso, 8);
-                  if (mName === 'door' && !doorTexture) {
-                    doorTexture = oldMat.map;
-                  }
-                }
-
-                // Convert to pure matte diffuse MeshLambertMaterial:
-                // 1) Eliminates all PBR specular light reflections on chairs, trolley & walls
-                // 2) Drops the invalid uv1 lightmap binding (GLB TEXCOORD_1 stores [-1,1] smooth normals)
-                const lambert = new THREE.MeshLambertMaterial({
-                  name: oldMat.name,
-                  color:
-                    isWallpaperMat ||
-                    isCurtainMat ||
-                    (isPinkObjectMat && customMap)
-                      ? new THREE.Color(0xffffff)
-                      : oldMat.color
-                        ? oldMat.color.clone()
-                        : new THREE.Color(0xffffff),
-                  map:
-                    isWallpaperMat ||
-                    isCurtainMat ||
-                    (isPinkObjectMat && customMap)
-                      ? customMap
-                      : (oldMat.map ?? null),
-                  alphaMap: oldMat.alphaMap ?? null,
-                  emissive: oldMat.emissive ? oldMat.emissive.clone() : new THREE.Color(0x000000),
-                  emissiveMap: oldMat.emissiveMap ?? null,
-                  emissiveIntensity: oldMat.emissiveIntensity ?? 1,
-                  side: oldMat.side,
-                  transparent: false,
-                  alphaTest: oldMat.transparent ? 0.35 : oldMat.alphaTest,
-                  depthWrite: true,
-                  vertexColors: oldMat.vertexColors,
-                });
-
-                if (mName === 'mat_125') {
-                  lambert.emissive.copy(linearHex(0xffbe55));
-                  lambert.emissiveIntensity = 0.2;
-                } else if (mName.includes('hanging light')) {
-                  lambert.emissive.copy(linearHex(0xffdcd8));
-                  lambert.emissiveIntensity = 0.22;
-                }
-
-                oldMat.dispose();
-                litMats.push(lambert);
-                normalMats.push(isShell ? this.normalMatFront : this.normalMatDouble);
-              } else {
-                litMats.push(rawMats[i]);
-                normalMats.push(this.normalMatDouble);
-              }
-            }
-
-            mesh.material = isArray ? litMats : litMats[0];
-            mesh.castShadow = isShellObj ? false : !skipShadowCast;
-            mesh.receiveShadow = true;
-
-            if (mesh.name !== 'mesh_264') {
-              this.meshEntries.push({
-                mesh,
-                isArray,
-                litMats,
-                normalMats,
-              });
-            }
+            roomMeshes.push(obj as THREE.Mesh);
           }
         });
+
+        let heavyCanvasOpsSinceYield = 0;
+        for (let mIdx = 0; mIdx < roomMeshes.length; mIdx++) {
+          const mesh = roomMeshes[mIdx];
+          const isArray = Array.isArray(mesh.material);
+          const rawMats = isArray
+            ? (mesh.material as THREE.Material[])
+            : [mesh.material as THREE.Material];
+          const litMats: THREE.Material[] = [];
+          const normalMats: THREE.Material[] = [];
+          let isShellObj = false;
+          let skipShadowCast = false;
+
+          for (let i = 0; i < rawMats.length; i++) {
+            const oldMat = rawMats[i] as THREE.MeshStandardMaterial | undefined;
+            const isShell = !!(oldMat && oldMat.side === THREE.FrontSide);
+            const mName = (oldMat && oldMat.name ? oldMat.name : '').toLowerCase();
+            if (isShell) isShellObj = true;
+            if (
+              mName === 'window' ||
+              mName === 'window room' ||
+              mName === 'picture 2' ||
+              mName === 'hanging light' ||
+              mName === 'socket' ||
+              mName === 'switch' ||
+              mName === 'plug' ||
+              mName === 'mat_70' ||
+              mName === 'mat_123' ||
+              mName === 'mat_125' ||
+              mName === 'mat_145' ||
+              mName === 'mat_72' ||
+              mName === 'mat_75' ||
+              mName === 'mat_164'
+            ) {
+              skipShadowCast = true;
+            }
+
+            if (oldMat) {
+              const cachedLambert = convertedMatCache.get(oldMat.uuid);
+              if (cachedLambert) {
+                litMats.push(cachedLambert);
+                normalMats.push(isShell ? this.normalMatFront : this.normalMatDouble);
+                continue;
+              }
+
+              const isWallpaperMat = mName === 'mat_67';
+              const isCurtainMat = mName === 'mat_70';
+              const isPinkObjectMat = BedroomSceneController.PINK_OBJECT_MATS.has(mName);
+              let customMap: THREE.Texture | null = null;
+
+              if (isWallpaperMat) {
+                if (oldMat.map) replacedSrcTextures.add(oldMat.map);
+                customMap = this.buildDoodleWallTexture(Math.min(maxAniso, 8));
+                heavyCanvasOpsSinceYield += 1;
+              } else if (isCurtainMat) {
+                customMap = this.buildContrastCurtainTexture(
+                  oldMat.map ?? null,
+                  Math.min(maxAniso, 8),
+                );
+                if (oldMat.map) replacedSrcTextures.add(oldMat.map);
+                heavyCanvasOpsSinceYield += 1;
+              } else if (isPinkObjectMat && oldMat.map) {
+                const cacheKey = `${mName}_${oldMat.map.uuid}`;
+                const wasCached = this.pinkTexCache.has(cacheKey);
+                customMap = this.buildPinkObjectNaturalTexture(
+                  oldMat.map,
+                  mName,
+                  Math.min(maxAniso, 8),
+                );
+                if (!wasCached) heavyCanvasOpsSinceYield += 1;
+                if (customMap !== oldMat.map) {
+                  replacedSrcTextures.add(oldMat.map);
+                }
+              } else if (oldMat.map) {
+                oldMat.map.anisotropy = Math.min(maxAniso, 8);
+                if (mName === 'door' && !doorTexture) {
+                  doorTexture = oldMat.map;
+                }
+              }
+
+              // Convert to pure matte diffuse MeshLambertMaterial:
+              // 1) Eliminates all PBR specular light reflections on chairs, trolley & walls
+              // 2) Drops the invalid uv1 lightmap binding (GLB TEXCOORD_1 stores [-1,1] smooth normals)
+              const lambert = new THREE.MeshLambertMaterial({
+                name: oldMat.name,
+                color:
+                  isWallpaperMat ||
+                  isCurtainMat ||
+                  (isPinkObjectMat && customMap)
+                    ? new THREE.Color(0xffffff)
+                    : oldMat.color
+                      ? oldMat.color.clone()
+                      : new THREE.Color(0xffffff),
+                map:
+                  isWallpaperMat ||
+                  isCurtainMat ||
+                  (isPinkObjectMat && customMap)
+                    ? customMap
+                    : (oldMat.map ?? null),
+                alphaMap: oldMat.alphaMap ?? null,
+                emissive: oldMat.emissive ? oldMat.emissive.clone() : new THREE.Color(0x000000),
+                emissiveMap: oldMat.emissiveMap ?? null,
+                emissiveIntensity: oldMat.emissiveIntensity ?? 1,
+                side: oldMat.side,
+                transparent: false,
+                alphaTest: oldMat.transparent ? 0.35 : oldMat.alphaTest,
+                depthWrite: true,
+                vertexColors: oldMat.vertexColors,
+              });
+
+              if (mName === 'mat_125') {
+                lambert.emissive.copy(linearHex(0xffbe55));
+                lambert.emissiveIntensity = 0.2;
+              } else if (mName.includes('hanging light')) {
+                lambert.emissive.copy(linearHex(0xffdcd8));
+                lambert.emissiveIntensity = 0.22;
+              }
+
+              convertedMatCache.set(oldMat.uuid, lambert);
+              oldMatsToDispose.add(oldMat);
+              litMats.push(lambert);
+              normalMats.push(isShell ? this.normalMatFront : this.normalMatDouble);
+            } else {
+              litMats.push(rawMats[i]);
+              normalMats.push(this.normalMatDouble);
+            }
+          }
+
+          mesh.material = isArray ? litMats : litMats[0];
+          mesh.castShadow = isShellObj ? false : !skipShadowCast;
+          mesh.receiveShadow = true;
+
+          if (mesh.name !== 'mesh_264') {
+            this.meshEntries.push({
+              mesh,
+              isArray,
+              litMats,
+              normalMats,
+            });
+          }
+
+          // Yield every 2 heavy canvas pixel-remaps so throttled mobile CPUs never register a Long Task
+          if (heavyCanvasOpsSinceYield >= 2) {
+            heavyCanvasOpsSinceYield = 0;
+            await yieldToMain();
+            if (this.disposed) return;
+          }
+        }
+        oldMatsToDispose.forEach((mat) => mat.dispose());
 
         // Preserve exact original roomRoot alignment after stripping hidden meshes from mita_bedroom.glb
         roomRoot.position.set(0.011380113449488416, 2.0919715932253498, -0.0029819992794433148);
@@ -876,6 +1320,8 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
         // Rearrange bedroom furniture into the new open studio-loft layout
         const layout = applyRoomLayout(roomRoot);
+        await yieldToMain();
+        if (this.disposed) return;
         for (let i = 0; i < layout.addedWallMeshes.length; i++) {
           const pm = layout.addedWallMeshes[i];
           this.meshEntries.push({
@@ -1022,13 +1468,16 @@ export class BedroomSceneController implements BedroomSceneHandle {
           if (!activeTexs.has(tex)) tex.dispose();
         });
 
-        // Compute exact tabletop center, footprint & height from mesh_274, then swap it for our Cozy Kotatsu
+        await yieldToMain();
+        if (this.disposed) return;
+
+        // Exact tabletop center, footprint & height (pre-measured from removed plain floor table mesh_274)
         const tableObj = roomRoot.getObjectByName('mesh_274') as THREE.Mesh | undefined;
-        let tx = 1.05;
-        let ty = 0.372;
-        let tz = -0.027;
-        let tableWidthX = 0.62;
-        let tableDepthZ = 0.62;
+        let tx = 1.191177938912238;
+        let ty = 2.463809878886334;
+        let tz = 0.5573832120488608;
+        let tableWidthX = 0.6450291334610915;
+        let tableDepthZ = 0.7740566399209853;
         if (tableObj?.geometry?.attributes?.position) {
           const posAttr = tableObj.geometry.attributes.position as THREE.BufferAttribute;
           const v = new THREE.Vector3();
@@ -1094,7 +1543,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
           }
         }
 
-        // Build Cozy Kotatsu centerpiece (real GLB kotatsu + square floor mat + ceramic teacup)
+        // Build Cozy Kotatsu centerpiece (Stage 1: real GLB kotatsu + square floor mat; Stage 2 streams teacup)
         this.kotatsuRig = createCozyKotatsuRig({
           scene: this.scene,
           bounds: {
@@ -1110,17 +1559,26 @@ export class BedroomSceneController implements BedroomSceneHandle {
           normalMatDouble: this.normalMatDouble,
           meshEntries: this.meshEntries,
           onAssetLoaded: () => this.markSceneDirty(),
+          onTeacupLoaded: (cupRoot) => {
+            void warmUpObjectShadersAndTextures(
+              this.renderer,
+              cupRoot,
+              this.camera,
+              this.scene,
+              {
+                isSoftwareGl: this.isSoftwareGl,
+                isDisposed: () => this.disposed,
+                shouldPause: this.isNavTransitionActive,
+                textureBatchSize: 4,
+              },
+            ).finally(() => {
+              if (!this.disposed) {
+                this.animateSecondaryPropSettle(cupRoot, true);
+              }
+            });
+          },
           loadingManager: rigManager,
-        });
-
-        this.medicalShelfRig = createMedicalShelfRig({
-          roomRoot,
-          maxAniso,
-          normalMatFront: this.normalMatFront,
-          normalMatDouble: this.normalMatDouble,
-          meshEntries: this.meshEntries,
-          onAssetLoaded: () => this.markSceneDirty(),
-          loadingManager: rigManager,
+          deferTeacup: true,
         });
 
         this.pianoRig = createPianoRig({
@@ -1133,6 +1591,8 @@ export class BedroomSceneController implements BedroomSceneHandle {
           loadingManager: rigManager,
         });
 
+        // Mount furniture/props flanking the piano immediately in Stage 1 (vinyl/record cabinet, medical cubby shelf, wall aircon)
+        // so nothing beside the piano pops in after the intro reveal.
         this.cornerPropsRig = createCornerPropsRig({
           roomRoot,
           floorY: kotatsuFloorY - roomRoot.position.y,
@@ -1140,20 +1600,102 @@ export class BedroomSceneController implements BedroomSceneHandle {
           normalMatFront: this.normalMatFront,
           normalMatDouble: this.normalMatDouble,
           meshEntries: this.meshEntries,
-          onAssetLoaded: () => this.markSceneDirty(),
+          onPrepareProp: (propRoot) =>
+            warmUpObjectShadersAndTextures(
+              this.renderer,
+              propRoot,
+              this.camera,
+              this.scene,
+              {
+                isSoftwareGl: this.isSoftwareGl,
+                isDisposed: () => this.disposed,
+                shouldPause: this.isNavTransitionActive,
+                textureBatchSize: 4,
+              },
+            ),
+          onAssetLoaded: () => {
+            this.planarMirrors?.invalidate();
+            this.markSceneDirty();
+          },
           loadingManager: rigManager,
+          deferSlippers: true,
         });
 
-        this.wallFramesRig = createWallFramesRig({
+        this.medicalShelfRig = createMedicalShelfRig({
           roomRoot,
           maxAniso,
           normalMatFront: this.normalMatFront,
+          normalMatDouble: this.normalMatDouble,
           meshEntries: this.meshEntries,
-          onAssetLoaded: () => this.markSceneDirty(),
+          onAssetLoaded: () => {
+            this.planarMirrors?.invalidate();
+            this.markSceneDirty();
+          },
           loadingManager: rigManager,
         });
-        const wallFramesGlass = roomRoot.getObjectByName('wall_frames_glass_merged');
-        if (wallFramesGlass) this.normalPassHidden.push(wallFramesGlass);
+
+        const stage1PropsLoader = createGltfLoader(rigManager);
+        stage1PropsLoader.load(
+          '/assets/aircon.glb',
+          (airconGltf) => {
+            if (this.disposed) return;
+            const airconRoot = airconGltf.scene;
+            const airconScale = 1.05;
+            airconRoot.scale.setScalar(airconScale);
+            airconRoot.rotation.y = -Math.PI / 2;
+            airconRoot.position.set(2.6435 - 0.13625 * airconScale, 2.34, 0.0);
+
+            const airconMatCache = new Map<string, THREE.MeshLambertMaterial>();
+            airconRoot.traverse((obj) => {
+              const m = obj as THREE.Mesh;
+              if (!m.isMesh) return;
+              const rawMats = Array.isArray(m.material) ? m.material : [m.material];
+              const isArr = Array.isArray(m.material);
+              const litMats: THREE.Material[] = [];
+              const normalMats: THREE.Material[] = [];
+
+              for (let i = 0; i < rawMats.length; i++) {
+                const oldMat = rawMats[i] as THREE.MeshStandardMaterial;
+                let lambert = oldMat ? airconMatCache.get(oldMat.uuid) : undefined;
+                if (!lambert) {
+                  lambert = new THREE.MeshLambertMaterial({
+                    name: oldMat?.name ? `aircon_${oldMat.name}` : 'aircon_mat',
+                    color: oldMat?.color ? oldMat.color.clone() : linearHex(0xe8e6df),
+                    side: THREE.DoubleSide,
+                  });
+                  if (oldMat) airconMatCache.set(oldMat.uuid, lambert);
+                }
+                litMats.push(lambert);
+                normalMats.push(this.normalMatDouble);
+              }
+
+              m.material = isArr ? litMats : litMats[0];
+              m.castShadow = false;
+              m.receiveShadow = true;
+              this.meshEntries.push({
+                mesh: m,
+                isArray: isArr,
+                litMats,
+                normalMats,
+              });
+            });
+
+            roomRoot.add(airconRoot);
+            airconRoot.updateMatrixWorld(true);
+            airconRoot.traverse((obj) => {
+              obj.matrixAutoUpdate = false;
+            });
+            this.markSceneDirty();
+          },
+          undefined,
+          (err) => {
+            console.error('Air conditioner GLB load error:', err);
+          },
+        );
+
+        // Yield to the main thread before building interactive diary & desktop OS textures so startup TBT stays low
+        await yieldToMain();
+        if (this.disposed) return;
 
         // Configure camera focus targets around tabletop book (desktop baselines)
         this.defaultCamTarget.set(tx + 0.012, ty + 0.02, tz);
@@ -1165,10 +1707,9 @@ export class BedroomSceneController implements BedroomSceneHandle {
         this.baseCamPos.copy(initialPose.pos);
         this.baseCamTarget.copy(initialPose.target);
         this.camera.position.copy(initialPose.pos);
-        this.controls.target.copy(initialPose.target);
-        this.controls.update();
+        this.camera.lookAt(initialPose.target);
 
-        // Build all interactive subsystems
+        // Build core interactive subsystems
         this.bookRig = createHardcoverBookRig({
           scene: this.scene,
           camera: this.camera,
@@ -1178,6 +1719,19 @@ export class BedroomSceneController implements BedroomSceneHandle {
           normalMatFront: this.normalMatFront,
           meshEntries: this.meshEntries,
           isMobileViewport: () => isMobileCameraViewport(window.innerWidth, window.innerHeight),
+          shouldPauseWarmup: this.isNavTransitionActive,
+          onTextureReady: (tex) => {
+            if (!this.disposed && !this.isSoftwareGl && typeof this.renderer.initTexture === 'function') {
+              try {
+                this.renderer.initTexture(tex);
+              } catch {
+                // Ignore incomplete textures
+              }
+            }
+            if (!this.disposed && this.sceneLoaded) {
+              this.markSceneDirty();
+            }
+          },
           onZoomOpen: () => {
             this.camMode = 'bookOpen';
             this.callbacks.onSectionChange('about');
@@ -1190,29 +1744,16 @@ export class BedroomSceneController implements BedroomSceneHandle {
             const pose = this.getAdaptedPose('default');
             this.startCameraFly(pose.pos, pose.target, 0.95);
           },
+          onPageChange: (pageState) => {
+            this.callbacks.onBookPageChange?.(pageState);
+          },
           onSelectCertificate: (cert, allCerts) => {
             this.callbacks.onSelectCertificate(cert, allCerts);
           },
         });
 
-        this.phoneRig = createPhoneRig({
-          camera: this.camera,
-          domElement: this.renderer.domElement,
-          maxAniso,
-          onDismiss: () => {
-            this.markSceneDirty();
-            this.callbacks.onPhoneOpenChange(false);
-          },
-          onOpenLetterPrompt: () => {
-            if (document.pointerLockElement) {
-              document.exitPointerLock();
-            }
-            this.callbacks.onOpenLetterPrompt?.();
-          },
-          getBaseFov: () => getBaseCameraFov(window.innerWidth, window.innerHeight),
-          getViewportSize: () => ({ width: window.innerWidth, height: window.innerHeight }),
-          loadingManager: rigManager,
-        });
+        await yieldToMain();
+        if (this.disposed) return;
 
         this.monitorOS = createMonitorOS({
           roomRoot,
@@ -1220,6 +1761,9 @@ export class BedroomSceneController implements BedroomSceneHandle {
           domElement: this.renderer.domElement,
           maxAniso,
           monitorTransform: layout.monitorTransform,
+          normalMatFront: this.normalMatFront,
+          meshEntries: this.meshEntries,
+          shouldPauseWarmup: this.isNavTransitionActive,
           onOpenApp: (appId) => {
             this.monitorOS?.clearHover();
             if (this.camMode !== 'works') {
@@ -1260,221 +1804,19 @@ export class BedroomSceneController implements BedroomSceneHandle {
           vanityMirrorTransform: layout.vanityMirrorTransform,
         });
 
+        rigsConstructed = true;
+        tryFinalize();
 
-        // Load the Statue of Her Excellency, the Almighty Narukami Ogosho, God of Thunder (Raiden Shogun statue)
-        // on the sunlit windowsill ledge near the window, facing into the bedroom
-        gltfLoader.load(
-          '/assets/raiden_shogun_statue.glb',
-          (statueGltf) => {
-            if (this.disposed) return;
-            const statueRoot = statueGltf.scene;
-            const statueScale = 0.082;
-            statueRoot.scale.setScalar(statueScale);
-            // Raw minY of statue is 0.037; place base flush with windowsill floor Y = 0.657 at X = -2.49, Z = 0.06
-            statueRoot.position.set(-2.49, 0.657 - 0.037 * statueScale, 0.06);
-            statueRoot.rotation.y = Math.PI / 2;
-
-            statueRoot.traverse((obj) => {
-              const m = obj as THREE.Mesh;
-              if (!m.isMesh) return;
-              const rawMats = Array.isArray(m.material) ? m.material : [m.material];
-              const isArr = Array.isArray(m.material);
-              const litMats: THREE.Material[] = [];
-              const normalMats: THREE.Material[] = [];
-
-              for (let i = 0; i < rawMats.length; i++) {
-                const oldMat = rawMats[i] as THREE.MeshStandardMaterial & {
-                  map?: THREE.Texture | null;
-                };
-                if (oldMat.map) {
-                  oldMat.map.colorSpace = THREE.SRGBColorSpace;
-                  oldMat.map.anisotropy = Math.min(maxAniso, 8);
-                }
-                const lambert = new THREE.MeshLambertMaterial({
-                  name: oldMat.name || 'raiden_statue_mat',
-                  map: oldMat.map || null,
-                  color: linearHex(0xfff8fc),
-                  side: THREE.DoubleSide,
-                });
-                litMats.push(lambert);
-                normalMats.push(this.normalMatDouble);
-              }
-
-              m.material = isArr ? litMats : litMats[0];
-              m.castShadow = true;
-              m.receiveShadow = true;
-              this.meshEntries.push({
-                mesh: m,
-                isArray: isArr,
-                litMats,
-                normalMats,
-              });
-              this.statueMeshes.push(m);
-            });
-
-            roomRoot.add(statueRoot);
-            statueRoot.updateMatrixWorld(true);
-            this.statueHitBox = new THREE.Box3().setFromObject(statueRoot).expandByScalar(0.035);
-            statueRoot.traverse((obj) => {
-              obj.matrixAutoUpdate = false;
-            });
-            if (!this.isSoftwareGl) {
-              this.renderer.shadowMap.needsUpdate = true;
-            }
-            this.markSceneDirty();
-          },
-          undefined,
-          (err) => {
-            console.error('Raiden Shogun statue GLB load error:', err);
-          },
-        );
-
-        // Load wall-mounted split air conditioner on the empty +X wall directly opposite the -X window
-        gltfLoader.load(
-          '/assets/aircon.glb',
-          (airconGltf) => {
-            if (this.disposed) return;
-            const airconRoot = airconGltf.scene;
-            const airconScale = 1.05;
-            airconRoot.scale.setScalar(airconScale);
-            // Model front louvers face +Z; back wall-mount face is at local Z = -0.13625.
-            // Rotate -PI/2 around Y so the front faces -X (into the bedroom toward the window)
-            // and seat the back flush against the +X inner wall plane (X = 2.6425),
-            // centered opposite the window (Z = 0.0) and clearly above the Y = 2.18 wall trim.
-            airconRoot.rotation.y = -Math.PI / 2;
-            airconRoot.position.set(2.6435 - 0.13625 * airconScale, 2.34, 0.0);
-
-            airconRoot.traverse((obj) => {
-              const m = obj as THREE.Mesh;
-              if (!m.isMesh) return;
-              const rawMats = Array.isArray(m.material) ? m.material : [m.material];
-              const isArr = Array.isArray(m.material);
-              const litMats: THREE.Material[] = [];
-              const normalMats: THREE.Material[] = [];
-
-              for (let i = 0; i < rawMats.length; i++) {
-                const oldMat = rawMats[i] as THREE.MeshStandardMaterial;
-                const lambert = new THREE.MeshLambertMaterial({
-                  name: oldMat.name ? `aircon_${oldMat.name}` : 'aircon_mat',
-                  color: oldMat.color ? oldMat.color.clone() : linearHex(0xe8e6df),
-                  side: THREE.DoubleSide,
-                });
-                litMats.push(lambert);
-                normalMats.push(this.normalMatDouble);
-              }
-
-              m.material = isArr ? litMats : litMats[0];
-              m.castShadow = false;
-              m.receiveShadow = true;
-              this.meshEntries.push({
-                mesh: m,
-                isArray: isArr,
-                litMats,
-                normalMats,
-              });
-            });
-
-            roomRoot.add(airconRoot);
-            airconRoot.updateMatrixWorld(true);
-            airconRoot.traverse((obj) => {
-              obj.matrixAutoUpdate = false;
-            });
-            this.markSceneDirty();
-          },
-          undefined,
-          (err) => {
-            console.error('Air conditioner GLB load error:', err);
-          },
-        );
-
-        // Load a single compact desktop speaker on the computer desk (mesh_221, Y = 0.683) next to the PC monitor (mesh_230)
-        gltfLoader.load(
-          '/assets/speaker.glb',
-          (speakerGltf) => {
-            if (this.disposed) return;
-            const spRoot = speakerGltf.scene;
-            const speakerScale = 0.44;
-            // Center the model origin on its bottom base once per unique shared position BufferAttribute
-            // (raw bounds: X[0..0.148], Y[0..0.6364], Z[-0.148..0])
-            const translatedPosAttrs = new Set<THREE.BufferAttribute>();
-            spRoot.traverse((obj) => {
-              const m = obj as THREE.Mesh;
-              if (m.isMesh && m.geometry) {
-                const posAttr = m.geometry.getAttribute('position') as
-                  | THREE.BufferAttribute
-                  | undefined;
-                if (posAttr && !translatedPosAttrs.has(posAttr)) {
-                  translatedPosAttrs.add(posAttr);
-                  m.geometry.translate(-0.074, 0, 0.074);
-                  m.geometry.computeBoundingBox();
-                  m.geometry.computeBoundingSphere();
-                }
-              }
-            });
-
-            spRoot.name = 'desk_speaker_small';
-            spRoot.scale.setScalar(speakerScale);
-            spRoot.position.set(-1.36, 0.683, -2.08);
-            spRoot.rotation.y = 0.28;
-
-            spRoot.traverse((obj) => {
-              const m = obj as THREE.Mesh;
-              if (!m.isMesh) return;
-              const rawMats = Array.isArray(m.material) ? m.material : [m.material];
-              const isArr = Array.isArray(m.material);
-              const litMats: THREE.Material[] = [];
-              const normalMats: THREE.Material[] = [];
-
-              for (let i = 0; i < rawMats.length; i++) {
-                const oldMat = rawMats[i] as THREE.MeshStandardMaterial;
-                const matName = (oldMat.name || '').toLowerCase();
-                const col = matName.includes('metal')
-                  ? linearHex(0x88929e)
-                  : linearHex(0x282a30);
-                const lambert = new THREE.MeshLambertMaterial({
-                  name: `speaker_${oldMat.name || i}`,
-                  color: col,
-                  side: THREE.DoubleSide,
-                });
-                litMats.push(lambert);
-                normalMats.push(this.normalMatDouble);
-              }
-
-              m.material = isArr ? litMats : litMats[0];
-              m.castShadow = false;
-              m.receiveShadow = true;
-              this.meshEntries.push({
-                mesh: m,
-                isArray: isArr,
-                litMats,
-                normalMats,
-              });
-            });
-
-            roomRoot.add(spRoot);
-            spRoot.updateMatrixWorld(true);
-            const speakerWorldPos = new THREE.Vector3(0, 0.06, 0).applyMatrix4(spRoot.matrixWorld);
-            speakerSpatialAudio.setSpeakerWorldPosition(speakerWorldPos, 0.28);
-            spRoot.traverse((obj) => {
-              obj.matrixAutoUpdate = false;
-            });
-            this.markSceneDirty();
-          },
-          undefined,
-          (err) => {
-            console.error('Desktop speaker GLB load error:', err);
-          },
-        );
-
-        // Safety guard: if an optional external prop fails to settle, still reveal cleanly
+        // Safety guard: if an optional Stage 1 rig stalls, still reveal cleanly
         this.loadFinishTimerId = window.setTimeout(() => {
-          finalizeLoadedScene();
-        }, 6500);
+          void finalizeLoadedScene();
+        }, 5500);
+          })();
       },
       undefined,
       (err) => {
         console.error('Bedroom GLTF load error:', err);
-        finalizeLoadedScene();
+        void finalizeLoadedScene();
       },
     );
     })();
@@ -2171,7 +2513,6 @@ export class BedroomSceneController implements BedroomSceneHandle {
       this.exploreCtrl.update(dt);
       return;
     }
-    this.exploreCtrl?.update(dt);
 
     const step = Math.min(dt || 0.016, 0.05);
     if (this.camFly) {
@@ -2288,16 +2629,18 @@ export class BedroomSceneController implements BedroomSceneHandle {
     const forceDynamicMirror =
       this.isExploreMode() ||
       (this.bookRig?.isAnimating() ?? false) ||
-      this.isPhoneBlockingMonitor() ||
-      this.camFly !== null ||
-      this.monitorOS?.getPowerState() === 'booting';
+      this.camFly !== null;
     try {
-      this.exploreCtrl?.onBeforeMirrorRender();
-      this.planarMirrors?.render(this.renderer, this.scene, this.camera, forceDynamicMirror);
+      this.planarMirrors?.render(
+        this.renderer,
+        this.scene,
+        this.camera,
+        forceDynamicMirror,
+        () => this.exploreCtrl?.onBeforeMirrorRender(),
+        () => this.exploreCtrl?.onAfterMirrorRender(),
+      );
     } catch (e) {
       console.error('Mirror render error:', e);
-    } finally {
-      this.exploreCtrl?.onAfterMirrorRender();
     }
     this.postProcess.render(
       this.renderer,
@@ -2383,6 +2726,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
       hasMonitorOverlayRect: this.lastMonitorRect !== null,
       worksSettledFrames: this.worksSettledFrames,
       sceneDirty: this.sceneDirty,
+      isOccluded: this.isOccluded,
       isSoftwareGl: this.isSoftwareGl,
       isMonitorBooting,
       isParallaxSettled,
@@ -2402,11 +2746,27 @@ export class BedroomSceneController implements BedroomSceneHandle {
       speakerSpatialAudio.updateListenerFromCamera(this.camera);
       this.phoneRig?.update(nowSec, dt);
       this.syncMonitorViewportRect();
-      this.monitorOS?.update(nowSec, this.lastMonitorRect !== null && !this.isPhoneBlockingMonitor());
+      const isMirrorVisible = this.planarMirrors?.isAnyMirrorInFrustum(this.camera) ?? false;
+      this.monitorOS?.update(
+        nowSec,
+        this.lastMonitorRect !== null && !this.isPhoneBlockingMonitor(),
+        this.camFly !== null,
+        isMirrorVisible,
+      );
       this.renderScene();
       this.sceneDirty = false;
+    } else if (!this.isOccluded) {
+      const isMirrorVisible =
+        !monitorOverlayOccluded &&
+        (this.planarMirrors?.isAnyMirrorInFrustum(this.camera) ?? false);
+      this.monitorOS?.update(
+        nowSec,
+        monitorOverlayOccluded,
+        this.camFly !== null,
+        isMirrorVisible,
+      );
+      this.sceneDirty = false;
     } else {
-      this.monitorOS?.update(nowSec, monitorOverlayOccluded);
       this.sceneDirty = false;
     }
 
@@ -2453,12 +2813,27 @@ export class BedroomSceneController implements BedroomSceneHandle {
   focusAboutBook() {
     if (this.isPhoneContactsOpen()) this.setPhoneContactsOpen(false);
     this.monitorOS?.clearHover();
+    const pose = this.getAdaptedPose('bookOpen');
+    const alreadyAtBook =
+      this.camMode === 'bookOpen' &&
+      !this.camFly &&
+      this.baseCamPos.distanceToSquared(pose.pos) < 1e-4;
     this.camMode = 'bookOpen';
     this.markSceneDirty();
     this.callbacks.onSectionChange('about');
-    const pose = this.getAdaptedPose('bookOpen');
-    this.startCameraFly(pose.pos, pose.target, 1.05);
+    if (!alreadyAtBook) {
+      this.startCameraFly(pose.pos, pose.target, 1.05);
+    }
     this.bookRig?.openFromHud();
+  }
+
+  turnBookPage(direction: 'next' | 'prev'): boolean {
+    if (!this.bookRig || this.camMode !== 'bookOpen') return false;
+    const turned = this.bookRig.turnPage(direction, false);
+    if (turned) {
+      this.markSceneDirty();
+    }
+    return turned;
   }
 
   focusWorksDesktop() {
@@ -2499,7 +2874,8 @@ export class BedroomSceneController implements BedroomSceneHandle {
   }
 
   syncDesktopState(state: DesktopSyncedState) {
-    this.monitorOS?.syncDesktopState(state);
+    const changed = this.monitorOS?.syncDesktopState(state) ?? false;
+    if (!changed) return;
     const overlayOpaqueInWorks =
       this.camMode === 'works' &&
       !this.camFly &&
@@ -2512,6 +2888,12 @@ export class BedroomSceneController implements BedroomSceneHandle {
   }
 
   setPhoneContactsOpen(isOpen: boolean) {
+    if (!isOpen && !this.isPhoneContactsOpen()) {
+      return;
+    }
+    if (isOpen && !this.phoneRig) {
+      this.ensurePhoneRig();
+    }
     this.phoneRig?.setOpen(isOpen);
     if (isOpen && this.lastMonitorRect !== null) {
       this.lastMonitorRect = null;
@@ -2526,8 +2908,20 @@ export class BedroomSceneController implements BedroomSceneHandle {
   }
 
   showPhoneToast(message: string) {
+    if (!this.phoneRig) {
+      this.ensurePhoneRig();
+    }
     this.phoneRig?.showToast(message);
     this.markSceneDirty();
+  }
+
+  setOccluded(occluded: boolean) {
+    if (this.isOccluded === occluded) return;
+    this.isOccluded = occluded;
+    if (!occluded && !this.disposed && this.sceneLoaded) {
+      this.lastFrameTime = performance.now();
+      this.markSceneDirty();
+    }
   }
 
   setExploreMode(enable: boolean, skipReturnFly = false) {
@@ -2575,6 +2969,10 @@ export class BedroomSceneController implements BedroomSceneHandle {
     this.exploreCtrl?.setVirtualMove(right, forward);
   }
 
+  toggleExploreFreeLook() {
+    this.exploreCtrl?.toggleFreeLook();
+  }
+
   resetCamera() {
     if (this.isPhoneContactsOpen()) this.setPhoneContactsOpen(false);
     if (this.isExploreMode()) return;
@@ -2595,6 +2993,12 @@ export class BedroomSceneController implements BedroomSceneHandle {
     window.clearTimeout(this.avatarPreloadTimerId);
     window.clearTimeout(this.avatarWarmupTimerId);
     window.clearTimeout(this.loadFinishTimerId);
+    for (let i = 0; i < this.secondaryTimerIds.length; i++) {
+      window.clearTimeout(this.secondaryTimerIds[i]);
+    }
+    this.secondaryTimerIds.length = 0;
+    this.propRevealRafIds.forEach((id) => cancelAnimationFrame(id));
+    this.propRevealRafIds.clear();
 
     window.removeEventListener('pointermove', this.onWindowPointerMove);
     window.removeEventListener('pointerleave', this.onWindowPointerLeave);
@@ -2626,9 +3030,9 @@ export class BedroomSceneController implements BedroomSceneHandle {
     this.moteMat.dispose();
     this.normalMatFront.dispose();
     this.normalMatDouble.dispose();
+    this.normalMaskMat.dispose();
     this.pinkTexCache.forEach((tex) => tex.dispose());
     this.pinkTexCache.clear();
-    this.controls.dispose();
 
     if (this.doorGroup) {
       this.doorGroup.traverse((obj) => {

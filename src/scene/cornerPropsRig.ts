@@ -1,11 +1,12 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { MeshNormalEntry } from '../types/scene';
 import { linearHex } from './colorUtils';
+import { createGltfLoader } from './gltfLoaderFactory';
 
 export interface CornerPropsRigController {
   group: THREE.Group;
+  loadSlippers: (loadingManager?: THREE.LoadingManager) => void;
   dispose: () => void;
 }
 
@@ -18,7 +19,9 @@ interface CornerPropsRigOptions {
   normalMatDouble: THREE.MeshNormalMaterial;
   meshEntries: MeshNormalEntry[];
   onAssetLoaded?: () => void;
+  onPrepareProp?: (root: THREE.Object3D) => Promise<void>;
   loadingManager?: THREE.LoadingManager;
+  deferSlippers?: boolean;
 }
 
 const BUNNY_SLIPPERS_GLB_URL = '/assets/models/bunny_slippers.glb';
@@ -127,6 +130,7 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
     meshEntries,
     onAssetLoaded,
     loadingManager,
+    deferSlippers = false,
   } = opts;
 
   const group = new THREE.Group();
@@ -635,9 +639,10 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
   });
 
   // Load real free CC-BY open-source 3D slipper pairs onto the slatted bench rack
-  const loader = new GLTFLoader(loadingManager);
+  let slippersLoaded = false;
 
   const loadOpenSourceSlipperPair = (
+    loader: ReturnType<typeof createGltfLoader>,
     url: string,
     pairName: string,
     targetDepthZ: number,
@@ -718,7 +723,6 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
           rackSurfaceY - scaledBox.min.y,
           posZ - scaledCenterZ,
         );
-        benchGroup.add(anchor);
         anchor.updateMatrixWorld(true);
         anchor.traverse((obj) => {
           obj.matrixAutoUpdate = false;
@@ -728,7 +732,16 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
           }
         });
 
-        onAssetLoaded?.();
+        const attach = async () => {
+          if (opts.onPrepareProp) {
+            await opts.onPrepareProp(anchor);
+          }
+          if (disposed) return;
+          benchGroup.add(anchor);
+          anchor.updateMatrixWorld(true);
+          onAssetLoaded?.();
+        };
+        void attach();
       },
       undefined,
       (err) => {
@@ -737,30 +750,43 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
     );
   };
 
-  // Left pair: Bunny Slippers by Jasmine Roberts (CC-BY), rotated Math.PI so toes & bunny faces point -Z
-  loadOpenSourceSlipperPair(
-    BUNNY_SLIPPERS_GLB_URL,
-    'bench_bunny_slippers',
-    0.235,
-    -0.165,
-    0.0,
-    Math.PI + 0.06,
-    true,
-  );
+  const loadSlippers = (slipperManager?: THREE.LoadingManager) => {
+    if (slippersLoaded || disposed) return;
+    slippersLoaded = true;
+    const loader = createGltfLoader(slipperManager);
 
-  // Right pair: House Slippers by Dario Demi (CC-BY), toes already facing -Z into bedroom
-  loadOpenSourceSlipperPair(
-    HOUSE_SLIPPERS_GLB_URL,
-    'bench_house_slippers',
-    0.235,
-    0.165,
-    0.0,
-    -0.06,
-    false,
-  );
+    // Left pair: Bunny Slippers by Jasmine Roberts (CC-BY), rotated Math.PI so toes & bunny faces point -Z
+    loadOpenSourceSlipperPair(
+      loader,
+      BUNNY_SLIPPERS_GLB_URL,
+      'bench_bunny_slippers',
+      0.235,
+      -0.165,
+      0.0,
+      Math.PI + 0.06,
+      true,
+    );
+
+    // Right pair: House Slippers by Dario Demi (CC-BY), toes already facing -Z into bedroom
+    loadOpenSourceSlipperPair(
+      loader,
+      HOUSE_SLIPPERS_GLB_URL,
+      'bench_house_slippers',
+      0.235,
+      0.165,
+      0.0,
+      -0.06,
+      false,
+    );
+  };
+
+  if (!deferSlippers) {
+    loadSlippers(loadingManager);
+  }
 
   return {
     group,
+    loadSlippers,
     dispose() {
       disposed = true;
       for (let i = 0; i < addedEntries.length; i++) {

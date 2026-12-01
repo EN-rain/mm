@@ -138,3 +138,80 @@ test('software WebGL runs with 0ms pacing during interaction and pauses idle boo
   assert.ok(defaultIdle.softwarePaceMs >= 150);
 });
 
+test('pauses 3D rendering completely while occluded by fullscreen mobile project overlay', () => {
+  const occluded = computeSceneRenderPlan({
+    camMode: 'works',
+    isCameraFlying: false,
+    isPhoneActive: false,
+    isExploreActive: false,
+    isBookAnimating: false,
+    hasMonitorOverlayRect: false,
+    worksSettledFrames: 0,
+    sceneDirty: true,
+    isOccluded: true,
+  });
+  assert.equal(occluded.shouldRender3D, false);
+
+  const restored = computeSceneRenderPlan({
+    camMode: 'works',
+    isCameraFlying: false,
+    isPhoneActive: false,
+    isExploreActive: false,
+    isBookAnimating: false,
+    hasMonitorOverlayRect: false,
+    worksSettledFrames: 0,
+    sceneDirty: true,
+    isOccluded: false,
+  });
+  assert.equal(restored.shouldRender3D, true);
+});
+
+test('hardware GPU pauses settled bookOpen after 1 frame and wakes instantaneously on input', () => {
+  const settleFrame = computeSceneRenderPlan({
+    camMode: 'bookOpen',
+    isCameraFlying: false,
+    isPhoneActive: false,
+    isExploreActive: false,
+    isBookAnimating: false,
+    hasMonitorOverlayRect: false,
+    worksSettledFrames: 0,
+    sceneDirty: false,
+    isSoftwareGl: false,
+    isParallaxSettled: true,
+    idleSettledFrames: 0,
+  });
+  assert.equal(settleFrame.shouldRender3D, true);
+  assert.equal(settleFrame.nextIdleSettledFrames, 1);
+
+  const sleepingFrame = computeSceneRenderPlan({
+    camMode: 'bookOpen',
+    isCameraFlying: false,
+    isPhoneActive: false,
+    isExploreActive: false,
+    isBookAnimating: false,
+    hasMonitorOverlayRect: false,
+    worksSettledFrames: 0,
+    sceneDirty: false,
+    isSoftwareGl: false,
+    isParallaxSettled: true,
+    idleSettledFrames: settleFrame.nextIdleSettledFrames,
+  });
+  assert.equal(sleepingFrame.shouldRender3D, false);
+
+  const wokenByPointer = computeSceneRenderPlan({
+    camMode: 'bookOpen',
+    isCameraFlying: false,
+    isPhoneActive: false,
+    isExploreActive: false,
+    isBookAnimating: false,
+    hasMonitorOverlayRect: false,
+    worksSettledFrames: 0,
+    sceneDirty: false,
+    isSoftwareGl: false,
+    isParallaxSettled: false,
+    idleSettledFrames: 1,
+  });
+  assert.equal(wokenByPointer.shouldRender3D, true);
+});
+
+

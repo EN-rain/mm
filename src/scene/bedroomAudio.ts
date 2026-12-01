@@ -118,7 +118,6 @@ const BGM_DUCK_FACTOR = 0.42;
 
 const SFX_URLS = {
   bookOpen: '/assets/audio/sfx/book-open.mp3',
-  bookClose: '/assets/audio/sfx/book-close.mp3',
   pageFlips: [
     '/assets/audio/sfx/page-flip-1.mp3',
     '/assets/audio/sfx/page-flip-2.mp3',
@@ -126,19 +125,36 @@ const SFX_URLS = {
   ],
 } as const;
 
+// Staggered preloading timing constants (ms) to keep initial WebGL memory & bandwidth clear
+const STAGGER_TIER1_AUTO_UPGRADE_MS = 120;
+const STAGGER_TIER2_INITIAL_DELAY_MS = 320;
+const STAGGER_TIER2_STEP_MS = 160;
+const STAGGER_TIER3_INITIAL_DELAY_MS = 920;
+const STAGGER_TIER3_STEP_MS = 180;
+const MAX_DECODED_SFX_BUFFERS = 6;
+
+type IdleCallbackHandle = number;
+type WindowWithIdle = {
+  requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => IdleCallbackHandle;
+  cancelIdleCallback?: (id: IdleCallbackHandle) => void;
+};
+
 /**
  * Cozy Bedroom Audio Manager
  * - Streams a 10-track public-domain solo piano playlist spatially through the
  *   3D desktop speaker (HRTF PannerNode in speakerSpatialAudio) with shuffle playback
  *   enabled by default and play/pause/skip/seek/volume controls synced to the Desktop
  *   Music Player widget and global HUD mute toggle.
- * - Plays recorded CC0 sound effects (Kenney RPG Audio & Interface Sounds) via Web Audio API
- *   for book handling, paper page flips, phone interactions, and monitor focus.
+ * - Uses a 3-tier staggered preloading strategy coordinated with scene visibility to
+ *   minimize initial memory overhead while guaranteeing smooth music start and lag-free SFX.
  */
 class BedroomAudioManager {
   private ctx: AudioContext | null = null;
+  private rawByteCache = new Map<string, Promise<ArrayBuffer | null>>();
   private bufferCache = new Map<string, Promise<AudioBuffer | null>>();
   private bgm: HTMLAudioElement | null = null;
+  private nextTrackPreloader: HTMLAudioElement | null = null;
+  private preloadedNextTrackIdx = -1;
   private trackIndex: number;
   private shuffled = true;
   private shuffleQueue: number[];
@@ -150,6 +166,12 @@ class BedroomAudioManager {
   private bgmStarted = false;
   private userPaused = false;
   private autoStartBound = false;
+  private sceneVisible = false;
+  private gestureUnlocked = false;
+  private staggeredPreloadStarted = false;
+  private staggerTimers: number[] = [];
+  private staggerIdleHandles: IdleCallbackHandle[] = [];
+  private prefetchAbortController: AbortController | null = null;
   private lastFlipIdx = -1;
   private lastTimeNotify = 0;
   private musicListeners = new Set<() => void>();
@@ -163,6 +185,55 @@ class BedroomAudioManager {
   private emitMusicChange() {
     this.snapshotCache = null;
     this.musicListeners.forEach((fn) => fn());
+  }
+
+  private scheduleIdleTask(task: () => void, timeoutMs = 1200) {
+    if (typeof window === 'undefined') return;
+    const w = window as WindowWithIdle;
+    if (typeof w.requestIdleCallback === 'function') {
+      const handle = w.requestIdleCallback(
+        () => {
+          this.staggerIdleHandles = this.staggerIdleHandles.filter((h) => h !== handle);
+          task();
+        },
+        { timeout: timeoutMs },
+      );
+      this.staggerIdleHandles.push(handle);
+      return;
+    }
+    const timerId = window.setTimeout(() => {
+      this.staggerTimers = this.staggerTimers.filter((t) => t !== timerId);
+      task();
+    }, 48);
+    this.staggerTimers.push(timerId);
+  }
+
+  private scheduleStaggerTimer(fn: () => void, delayMs: number) {
+    if (typeof window === 'undefined') return;
+    const timerId = window.setTimeout(() => {
+      this.staggerTimers = this.staggerTimers.filter((t) => t !== timerId);
+      this.scheduleIdleTask(fn);
+    }, delayMs);
+    this.staggerTimers.push(timerId);
+  }
+
+  private clearStaggerQueue() {
+    if (typeof window === 'undefined') return;
+    const w = window as WindowWithIdle;
+    for (const t of this.staggerTimers) {
+      window.clearTimeout(t);
+    }
+    this.staggerTimers = [];
+    if (typeof w.cancelIdleCallback === 'function') {
+      for (const h of this.staggerIdleHandles) {
+        w.cancelIdleCallback(h);
+      }
+    }
+    this.staggerIdleHandles = [];
+    if (this.prefetchAbortController) {
+      this.prefetchAbortController.abort();
+      this.prefetchAbortController = null;
+    }
   }
 
   private ensureContext(): AudioContext | null {
@@ -180,19 +251,69 @@ class BedroomAudioManager {
     return this.ctx;
   }
 
+  /**
+   * Prefetches compressed audio bytes into a compact ArrayBuffer without creating an
+   * AudioContext or allocating uncompressed 32-bit PCM AudioBuffers upfront.
+   */
+  private prefetchRawBytes(url: string, signal?: AbortSignal): Promise<ArrayBuffer | null> {
+    if (this.bufferCache.has(url)) {
+      return Promise.resolve(null);
+    }
+    const existing = this.rawByteCache.get(url);
+    if (existing) return existing;
+
+    const promise = (async () => {
+      try {
+        const res = await fetch(url, { signal, credentials: 'same-origin' });
+        if (!res.ok) {
+          this.rawByteCache.delete(url);
+          return null;
+        }
+        return await res.arrayBuffer();
+      } catch {
+        this.rawByteCache.delete(url);
+        return null;
+      }
+    })();
+
+    this.rawByteCache.set(url, promise);
+    return promise;
+  }
+
+  private evictOldestDecodedBuffersIfNeeded() {
+    while (this.bufferCache.size >= MAX_DECODED_SFX_BUFFERS) {
+      const oldestKey = this.bufferCache.keys().next().value;
+      if (!oldestKey) break;
+      this.bufferCache.delete(oldestKey);
+    }
+  }
+
   private loadBuffer(url: string): Promise<AudioBuffer | null> {
     const cached = this.bufferCache.get(url);
     if (cached) return cached;
 
+    const ctx = this.ensureContext();
+    if (!ctx) return Promise.resolve(null);
+
+    this.evictOldestDecodedBuffersIfNeeded();
+
     const promise = (async () => {
-      const ctx = this.ensureContext();
-      if (!ctx) return null;
       try {
-        const res = await fetch(url);
-        if (!res.ok) return null;
-        const arr = await res.arrayBuffer();
+        // Consume prefetched compressed bytes if available and immediately release rawByteCache entry
+        const rawPromise = this.rawByteCache.get(url);
+        this.rawByteCache.delete(url);
+        let arr = rawPromise ? await rawPromise : null;
+        if (!arr) {
+          const res = await fetch(url, { credentials: 'same-origin' });
+          if (!res.ok) {
+            this.bufferCache.delete(url);
+            return null;
+          }
+          arr = await res.arrayBuffer();
+        }
         return await ctx.decodeAudioData(arr);
       } catch {
+        this.bufferCache.delete(url);
         return null;
       }
     })();
@@ -235,6 +356,39 @@ class BedroomAudioManager {
     speakerSpatialAudio.setMusicGain(this.computeTargetSpatialGain(), timeConstantSec);
   }
 
+  private peekNextTrackIndex(): number {
+    if (this.shuffled) {
+      if (this.shuffleQueue.length === 0) {
+        this.shuffleQueue = createShuffledQueue(BGM_PLAYLIST.length, this.trackIndex);
+      }
+      return this.shuffleQueue[0] ?? ((this.trackIndex + 1) % BGM_PLAYLIST.length);
+    }
+    return (this.trackIndex + 1) % BGM_PLAYLIST.length;
+  }
+
+  /**
+   * Lightweight single-slot metadata preloader for the next upcoming BGM track.
+   * Uses a single recycled HTMLAudioElement with preload="metadata" so track transitions
+   * never stall while keeping memory usage bounded to one header buffer.
+   */
+  private warmNextTrackMetadata() {
+    if (typeof window === 'undefined' || !this.sceneVisible || this.muted) return;
+    const nextIdx = this.peekNextTrackIndex();
+    if (nextIdx === this.trackIndex || nextIdx === this.preloadedNextTrackIdx) return;
+
+    this.preloadedNextTrackIdx = nextIdx;
+    if (!this.nextTrackPreloader) {
+      const preloader = new Audio();
+      preloader.crossOrigin = 'anonymous';
+      preloader.preload = 'metadata';
+      preloader.volume = 0;
+      this.nextTrackPreloader = preloader;
+    }
+    this.nextTrackPreloader.preload = 'metadata';
+    this.nextTrackPreloader.src = BGM_PLAYLIST[nextIdx].src;
+    this.nextTrackPreloader.load();
+  }
+
   private createBgmElement(): HTMLAudioElement | null {
     if (typeof window === 'undefined') return null;
     if (!this.bgm) {
@@ -246,7 +400,13 @@ class BedroomAudioManager {
 
       audio.addEventListener('play', () => this.emitMusicChange());
       audio.addEventListener('pause', () => this.emitMusicChange());
-      audio.addEventListener('loadedmetadata', () => this.emitMusicChange());
+      audio.addEventListener('loadedmetadata', () => {
+        this.emitMusicChange();
+        // Promote active track to auto buffering only after scene is visible and metadata is ready
+        if (this.sceneVisible && audio.preload !== 'auto') {
+          audio.preload = 'auto';
+        }
+      });
       audio.addEventListener('durationchange', () => this.emitMusicChange());
       audio.addEventListener('timeupdate', () => {
         const now = performance.now();
@@ -274,14 +434,97 @@ class BedroomAudioManager {
   }
 
   preloadMetadata() {
+    if (!this.sceneVisible) return;
     this.createBgmElement();
   }
 
+  /**
+   * Executes the 3-tier staggered audio preloading pipeline once the 3D bedroom scene becomes visible:
+   * - Tier 1 (0ms): Active BGM track metadata -> auto stream promotion & smooth fade-in start.
+   * - Tier 2 (+320ms, 160ms stagger): Core book & primary page-flip SFX compressed byte prefetch.
+   * - Tier 3 (+920ms, 180ms stagger): Secondary page-flip variations & next-track metadata warmup.
+   */
+  private startStaggeredPreloadPipeline() {
+    if (typeof window === 'undefined' || this.staggeredPreloadStarted) return;
+    this.staggeredPreloadStarted = true;
+
+    this.clearStaggerQueue();
+    const abortController = new AbortController();
+    this.prefetchAbortController = abortController;
+    const { signal } = abortController;
+
+    // Tier 1: Initialize active BGM element and promote to stream buffering after short frame settle
+    const activeAudio = this.createBgmElement();
+    this.scheduleStaggerTimer(() => {
+      if (signal.aborted) return;
+      if (activeAudio && activeAudio.preload !== 'auto') {
+        activeAudio.preload = 'auto';
+      }
+      if (!this.bgmStarted && !this.muted && !this.userPaused) {
+        this.tryStartBgm(0.65);
+      }
+    }, STAGGER_TIER1_AUTO_UPGRADE_MS);
+
+    // Tier 2: Staggered compressed byte prefetch for primary interaction SFX
+    const tier2Sfx: readonly string[] = [
+      SFX_URLS.bookOpen,
+      SFX_URLS.pageFlips[0],
+    ];
+    tier2Sfx.forEach((url, index) => {
+      this.scheduleStaggerTimer(() => {
+        if (signal.aborted) return;
+        void this.prefetchRawBytes(url, signal).then((bytes) => {
+          // If the user has already unlocked AudioContext, pre-decode the first-touch SFX during idle time
+          if (bytes && !signal.aborted && index === 0 && this.ctx && this.ctx.state === 'running') {
+            this.scheduleIdleTask(() => {
+              if (!signal.aborted) void this.loadBuffer(url);
+            });
+          }
+        });
+      }, STAGGER_TIER2_INITIAL_DELAY_MS + index * STAGGER_TIER2_STEP_MS);
+    });
+
+    // Tier 3: Staggered prefetch for secondary page-flip variations + next BGM track metadata warmup
+    const tier3Sfx: readonly string[] = [
+      SFX_URLS.pageFlips[1],
+      SFX_URLS.pageFlips[2],
+    ];
+    tier3Sfx.forEach((url, index) => {
+      this.scheduleStaggerTimer(() => {
+        if (signal.aborted) return;
+        void this.prefetchRawBytes(url, signal);
+      }, STAGGER_TIER3_INITIAL_DELAY_MS + index * STAGGER_TIER3_STEP_MS);
+    });
+
+    this.scheduleStaggerTimer(() => {
+      if (signal.aborted) return;
+      this.warmNextTrackMetadata();
+    }, STAGGER_TIER3_INITIAL_DELAY_MS + tier3Sfx.length * STAGGER_TIER3_STEP_MS);
+  }
+
+  /**
+   * Called by App when the 3D bedroom loader completes and the scene becomes visible.
+   * Starts staggered audio preloading and smoothly fades in BGM if a user gesture already occurred.
+   */
+  notifySceneVisible(): () => void {
+    this.sceneVisible = true;
+    this.startStaggeredPreloadPipeline();
+    if (this.gestureUnlocked && !this.bgmStarted && !this.muted && !this.userPaused) {
+      this.tryStartBgm(0.65);
+    }
+    return () => {
+      this.clearStaggerQueue();
+    };
+  }
+
   private tryStartBgm(fadeSec = 0.45) {
-    if (this.muted || this.userPaused) return;
+    if (this.muted || this.userPaused || !this.sceneVisible) return;
     const audio = this.ensureBgm();
     if (!audio) return;
 
+    if (audio.preload !== 'auto') {
+      audio.preload = 'auto';
+    }
     speakerSpatialAudio.resumeContext();
     if (audio.paused) {
       speakerSpatialAudio.setMusicGain(0, 0.015);
@@ -291,6 +534,7 @@ class BedroomAudioManager {
           this.bgmStarted = true;
           this.syncSpatialGain(fadeSec);
           this.emitMusicChange();
+          this.scheduleIdleTask(() => this.warmNextTrackMetadata());
         })
         .catch(() => {
           // Browser blocked autoplay prior to a trusted gesture; next gesture will start it
@@ -303,7 +547,18 @@ class BedroomAudioManager {
   }
 
   private onFirstGesture = () => {
+    this.gestureUnlocked = true;
+    if (!this.sceneVisible) {
+      // Scene is still loading; defer actual BGM allocation & playback until notifySceneVisible()
+      return;
+    }
     this.tryStartBgm(0.65);
+    // Pre-decode primary book-open SFX in idle time once a trusted gesture unlocks Web Audio
+    this.scheduleIdleTask(() => {
+      if (!this.muted) {
+        void this.loadBuffer(SFX_URLS.bookOpen);
+      }
+    });
     if (this.bgmStarted || this.muted || this.userPaused) {
       window.removeEventListener('pointerdown', this.onFirstGesture);
       window.removeEventListener('keydown', this.onFirstGesture);
@@ -312,12 +567,19 @@ class BedroomAudioManager {
 
   private onVisibilityChange = () => {
     const audio = this.bgm;
-    if (!audio || !this.bgmStarted) return;
     if (document.hidden) {
-      speakerSpatialAudio.setMusicGain(0, 0.08);
-      audio.pause();
-    } else if (!this.muted && !this.userPaused) {
-      this.tryStartBgm(0.35);
+      this.clearStaggerQueue();
+      if (audio && this.bgmStarted) {
+        speakerSpatialAudio.setMusicGain(0, 0.08);
+        audio.pause();
+      }
+    } else if (this.sceneVisible) {
+      if (!this.staggeredPreloadStarted) {
+        this.startStaggeredPreloadPipeline();
+      }
+      if (this.bgmStarted && !this.muted && !this.userPaused) {
+        this.tryStartBgm(0.35);
+      }
     }
   };
 
@@ -332,11 +594,16 @@ class BedroomAudioManager {
 
     return () => {
       this.autoStartBound = false;
+      this.clearStaggerQueue();
       window.removeEventListener('pointerdown', this.onFirstGesture);
       window.removeEventListener('keydown', this.onFirstGesture);
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
       if (this.bgm) {
         this.bgm.pause();
+      }
+      if (this.nextTrackPreloader) {
+        this.nextTrackPreloader.removeAttribute('src');
+        this.nextTrackPreloader.load();
       }
     };
   }
@@ -395,6 +662,7 @@ class BedroomAudioManager {
       this.shuffleQueue = createShuffledQueue(BGM_PLAYLIST.length, this.trackIndex);
     }
     this.emitMusicChange();
+    this.scheduleIdleTask(() => this.warmNextTrackMetadata());
   }
 
   private applyTrackSelection(nextIdx: number, forcePlay = true, recordHistory = true) {
@@ -428,6 +696,8 @@ class BedroomAudioManager {
     } else {
       this.emitMusicChange();
     }
+
+    this.scheduleIdleTask(() => this.warmNextTrackMetadata());
   }
 
   selectTrack(index: number, forcePlay = true) {
@@ -528,10 +798,6 @@ class BedroomAudioManager {
 
   playBookOpen() {
     this.playSample(SFX_URLS.bookOpen, 0.36, 0.04);
-  }
-
-  playBookClose() {
-    this.playSample(SFX_URLS.bookClose, 0.34, 0.04);
   }
 
   playPageFlip() {

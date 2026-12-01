@@ -103,11 +103,8 @@ export function createWindowParallaxView(
       | THREE.BufferAttribute
       | undefined;
     if (posAttr && uvAttr && posAttr.count === 4) {
-      uvAttr.setXY(0, 0, 0);
-      uvAttr.setXY(1, 1, 0);
-      uvAttr.setXY(2, 0, 1);
-      uvAttr.setXY(3, 1, 1);
-      uvAttr.needsUpdate = true;
+      const floatUv = new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2);
+      windowPlaneMesh.geometry.setAttribute('uv', floatUv);
     }
 
     const glassMat = new THREE.MeshBasicMaterial({
@@ -129,14 +126,34 @@ export function createWindowParallaxView(
 
   // Wide panoramic scenic backdrop placed 1.44m outside the window at X = -4.25
   // 8.8m x 3.8m (~2.32:1) fills the window horizontally and covers steep oblique angles without clipping
-  const fallbackTex = createFallbackSkyTexture(Math.min(maxAniso, 8));
-  textures.push(fallbackTex);
-
   const sceneryGeo = new THREE.PlaneGeometry(8.8, 3.8);
   geometries.push(sceneryGeo);
+
+  const cachedSceneryImg = THREE.Cache.get(WINDOW_SCENERY_URL) as HTMLImageElement | undefined;
+  let initialSceneryTex: THREE.Texture;
+  let fallbackTex: THREE.CanvasTexture | null = null;
+  if (
+    cachedSceneryImg &&
+    typeof cachedSceneryImg.naturalWidth === 'number' &&
+    cachedSceneryImg.naturalWidth > 0
+  ) {
+    initialSceneryTex = new THREE.Texture(cachedSceneryImg);
+    initialSceneryTex.colorSpace = THREE.SRGBColorSpace;
+    initialSceneryTex.anisotropy = Math.min(maxAniso, 8);
+    initialSceneryTex.minFilter = THREE.LinearMipmapLinearFilter;
+    initialSceneryTex.magFilter = THREE.LinearFilter;
+    initialSceneryTex.generateMipmaps = true;
+    initialSceneryTex.needsUpdate = true;
+    textures.push(initialSceneryTex);
+  } else {
+    fallbackTex = createFallbackSkyTexture(Math.min(maxAniso, 8));
+    initialSceneryTex = fallbackTex;
+    textures.push(fallbackTex);
+  }
+
   const sceneryMat = new THREE.MeshBasicMaterial({
     name: 'window_exterior_scenery_mat',
-    map: fallbackTex,
+    map: initialSceneryTex,
     side: THREE.FrontSide,
     depthWrite: true,
   });
@@ -147,31 +164,33 @@ export function createWindowParallaxView(
   sceneryMesh.rotation.y = Math.PI / 2; // Faces +X into the bedroom
   group.add(sceneryMesh);
 
-  const texLoader = new THREE.TextureLoader(loadingManager);
-  texLoader.load(
-    WINDOW_SCENERY_URL,
-    (loadedTex) => {
-      if (disposed) {
-        loadedTex.dispose();
-        return;
-      }
-      loadedTex.colorSpace = THREE.SRGBColorSpace;
-      loadedTex.anisotropy = Math.min(maxAniso, 8);
-      loadedTex.minFilter = THREE.LinearMipmapLinearFilter;
-      loadedTex.magFilter = THREE.LinearFilter;
-      loadedTex.generateMipmaps = true;
-      textures.push(loadedTex);
+  if (fallbackTex) {
+    const texLoader = new THREE.TextureLoader(loadingManager);
+    texLoader.load(
+      WINDOW_SCENERY_URL,
+      (loadedTex) => {
+        if (disposed) {
+          loadedTex.dispose();
+          return;
+        }
+        loadedTex.colorSpace = THREE.SRGBColorSpace;
+        loadedTex.anisotropy = Math.min(maxAniso, 8);
+        loadedTex.minFilter = THREE.LinearMipmapLinearFilter;
+        loadedTex.magFilter = THREE.LinearFilter;
+        loadedTex.generateMipmaps = true;
+        textures.push(loadedTex);
 
-      sceneryMat.map = loadedTex;
-      sceneryMat.needsUpdate = true;
-      fallbackTex.dispose();
-      onTextureLoaded?.();
-    },
-    undefined,
-    () => {
-      // Keep the warm gradient fallback texture if offline
-    },
-  );
+        sceneryMat.map = loadedTex;
+        sceneryMat.needsUpdate = true;
+        fallbackTex?.dispose();
+        onTextureLoaded?.();
+      },
+      undefined,
+      () => {
+        // Keep the warm gradient fallback texture if offline
+      },
+    );
+  }
 
   // Exterior enclosure baffles strictly outside the bay-window frame (X = -4.26 .. -2.82, well clear of the -2.38 room wall & pitched ceiling)
   const baffleWidth = 1.44;

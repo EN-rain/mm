@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CORE_PRELOAD_ASSETS,
+  SECONDARY_PRELOAD_ASSETS,
   STARTUP_PRELOAD_ASSETS,
   computeByteProgress,
   formatMegabytes,
@@ -14,6 +16,23 @@ test('startup preload manifest includes core bedroom, kotatsu, piano, statue, an
   assert.ok(urls.includes('/assets/models/upright_piano.glb'));
   assert.ok(urls.includes('/assets/raiden_shogun_statue.glb'));
   assert.ok(urls.includes('/assets/window-scenery.webp?v=1'));
+});
+
+test('two-stage preload split keeps critical core lean and disjoint from secondary props', () => {
+  const coreUrls = new Set(CORE_PRELOAD_ASSETS.map((a) => a.url));
+  const secondaryUrls = new Set(SECONDARY_PRELOAD_ASSETS.map((a) => a.url));
+  assert.equal(coreUrls.size + secondaryUrls.size, STARTUP_PRELOAD_ASSETS.length);
+  for (const url of coreUrls) {
+    assert.equal(secondaryUrls.has(url), false, `Duplicate across stages: ${url}`);
+  }
+  assert.ok(coreUrls.has('/assets/mita_bedroom.glb'));
+  assert.ok(coreUrls.has('/assets/models/kotatsu.glb'));
+  assert.ok(coreUrls.has('/assets/models/upright_piano.glb'));
+  assert.ok(secondaryUrls.has('/assets/raiden_shogun_statue.glb'));
+  assert.ok(secondaryUrls.has('/assets/models/teacup.glb'));
+
+  const coreTotalBytes = CORE_PRELOAD_ASSETS.reduce((sum, a) => sum + a.estimatedBytes, 0);
+  assert.ok(coreTotalBytes < 2_500_000, `Expected lean Stage 1 core (<2.5MB), got ${coreTotalBytes}`);
 });
 
 test('computeByteProgress computes accurate clamped byte totals and fraction', () => {
