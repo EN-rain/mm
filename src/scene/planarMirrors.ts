@@ -591,6 +591,13 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
             r.compile(pm.mesh, camera, scene);
           }
 
+          if (i + 1 < planarMirrors.length) {
+            await new Promise<void>((resolve) => {
+              if (typeof window !== 'undefined') window.setTimeout(resolve, 0);
+              else setTimeout(resolve, 0);
+            });
+          }
+
           if (isSoftwareGl) continue;
 
           // 2. Synthesize a mirror-facing virtual reflection camera + oblique near-plane clip and

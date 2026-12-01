@@ -15,8 +15,8 @@ import { createPianoRig, type PianoRigController } from './pianoRig';
 import { createCornerPropsRig, type CornerPropsRigController } from './cornerPropsRig';
 import { createWallFramesRig, type WallFramesRigController } from './wallFramesRig';
 import { createMonitorOS, type MonitorOSController } from './monitorOS';
-import { createPhoneRig, type PhoneRigController } from './phoneRig';
-import { createExploreController, type ExploreController } from './exploreController';
+import type { PhoneRigController } from './phoneRig';
+import type { ExploreController, ExploreControllerOptions } from './exploreController';
 import { createPlanarMirrors, type PlanarMirrorsController } from './planarMirrors';
 import { createWindowParallaxView, type WindowParallaxController } from './windowParallax';
 import { applyRoomLayout } from './roomLayout';
@@ -100,7 +100,14 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private wallFramesRig: WallFramesRigController | null = null;
   private monitorOS: MonitorOSController | null = null;
   private phoneRig: PhoneRigController | null = null;
+  private phoneRigPromise: Promise<PhoneRigController | null> | null = null;
+  private desiredPhoneOpen = false;
+  private pendingPhoneToast: string | null = null;
   private exploreCtrl: ExploreController | null = null;
+  private exploreCtrlOptions: ExploreControllerOptions | null = null;
+  private exploreCtrlPromise: Promise<ExploreController | null> | null = null;
+  private desiredExploreActive = false;
+  private desiredExploreSkipReturnFly = false;
   private planarMirrors: PlanarMirrorsController | null = null;
   private windowParallax: WindowParallaxController | null = null;
 
@@ -723,49 +730,101 @@ export class BedroomSceneController implements BedroomSceneHandle {
     this.camFly = this.camFlyBuffer;
   }
 
-  private ensurePhoneRig() {
-    if (this.phoneRig || this.disposed) return;
-    this.phoneRig = createPhoneRig({
-      camera: this.camera,
-      domElement: this.renderer.domElement,
-      maxAniso: this.maxAniso,
-      normalMaskMat: this.normalMaskMat,
-      meshEntries: this.meshEntries,
-      normalPassHidden: this.normalPassHidden,
-      onDismiss: () => {
-        this.markSceneDirty();
-        this.callbacks.onPhoneOpenChange(false);
-      },
-      onOpenLetterPrompt: () => {
-        if (document.pointerLockElement) {
-          document.exitPointerLock();
-        }
-        this.callbacks.onOpenLetterPrompt?.();
-      },
-      getBaseFov: () => getBaseCameraFov(this.viewportW, this.viewportH),
-      getViewportSize: () => {
-        this.viewportSizeScratch.width = this.viewportW;
-        this.viewportSizeScratch.height = this.viewportH;
-        return this.viewportSizeScratch;
-      },
-      onAssetReady: (phoneRoot) => {
-        if (this.disposed) return;
-        void warmUpObjectShadersAndTextures(
-          this.renderer,
-          phoneRoot,
-          this.camera,
-          this.scene,
-          {
-            isSoftwareGl: this.isSoftwareGl,
-            isDisposed: () => this.disposed,
-            shouldPause: this.isNavTransitionActive,
-            forceVisible: true,
-            enableLayer: 2,
-            textureBatchSize: 4,
-          },
-        );
-      },
-    });
+  private ensurePhoneRig(): Promise<PhoneRigController | null> {
+    if (this.phoneRig) return Promise.resolve(this.phoneRig);
+    if (this.disposed) return Promise.resolve(null);
+    if (!this.phoneRigPromise) {
+      this.phoneRigPromise = import('./phoneRig')
+        .then(({ createPhoneRig }) => {
+          if (this.disposed) return null;
+          if (!this.phoneRig) {
+            this.phoneRig = createPhoneRig({
+              camera: this.camera,
+              domElement: this.renderer.domElement,
+              maxAniso: this.maxAniso,
+              normalMaskMat: this.normalMaskMat,
+              meshEntries: this.meshEntries,
+              normalPassHidden: this.normalPassHidden,
+              onDismiss: () => {
+                this.desiredPhoneOpen = false;
+                this.markSceneDirty();
+                this.callbacks.onPhoneOpenChange(false);
+              },
+              onOpenLetterPrompt: () => {
+                if (document.pointerLockElement) {
+                  document.exitPointerLock();
+                }
+                this.callbacks.onOpenLetterPrompt?.();
+              },
+              getBaseFov: () => getBaseCameraFov(this.viewportW, this.viewportH),
+              getViewportSize: () => {
+                this.viewportSizeScratch.width = this.viewportW;
+                this.viewportSizeScratch.height = this.viewportH;
+                return this.viewportSizeScratch;
+              },
+              onAssetReady: (phoneRoot) => {
+                if (this.disposed) return;
+                void warmUpObjectShadersAndTextures(
+                  this.renderer,
+                  phoneRoot,
+                  this.camera,
+                  this.scene,
+                  {
+                    isSoftwareGl: this.isSoftwareGl,
+                    isDisposed: () => this.disposed,
+                    shouldPause: this.isNavTransitionActive,
+                    forceVisible: true,
+                    enableLayer: 2,
+                    textureBatchSize: 4,
+                  },
+                );
+              },
+            });
+            if (this.desiredPhoneOpen) {
+              this.phoneRig.setOpen(true);
+              this.markSceneDirty();
+            }
+            if (this.pendingPhoneToast) {
+              const msg = this.pendingPhoneToast;
+              this.pendingPhoneToast = null;
+              this.phoneRig.showToast(msg);
+              this.markSceneDirty();
+            }
+          }
+          return this.phoneRig;
+        })
+        .catch((err) => {
+          console.error('Failed to load phoneRig chunk:', err);
+          this.phoneRigPromise = null;
+          return null;
+        });
+    }
+    return this.phoneRigPromise;
+  }
+
+  private ensureExploreController(): Promise<ExploreController | null> {
+    if (this.exploreCtrl) return Promise.resolve(this.exploreCtrl);
+    if (this.disposed || !this.exploreCtrlOptions) return Promise.resolve(null);
+    if (!this.exploreCtrlPromise) {
+      const options = this.exploreCtrlOptions;
+      this.exploreCtrlPromise = import('./exploreController')
+        .then(({ createExploreController }) => {
+          if (this.disposed) return null;
+          if (!this.exploreCtrl) {
+            this.exploreCtrl = createExploreController(options);
+            if (this.desiredExploreActive) {
+              this.applyExploreMode(true, this.desiredExploreSkipReturnFly);
+            }
+          }
+          return this.exploreCtrl;
+        })
+        .catch((err) => {
+          console.error('Failed to load exploreController chunk:', err);
+          this.exploreCtrlPromise = null;
+          return null;
+        });
+    }
+    return this.exploreCtrlPromise;
   }
 
   private armStage2OnFirstInteraction() {
@@ -838,12 +897,16 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
     // Pre-initialize & warm off-screen interactive Contacts smartphone rig cleanly in background
     scheduleIdleStep(220, () => {
-      this.ensurePhoneRig();
+      void this.ensurePhoneRig();
     });
 
-    // Preload off-screen Explore avatar GLB + SkinnedMesh shaders cleanly in background
+    // Preload off-screen Explore controller + avatar GLB + SkinnedMesh shaders cleanly in background
     scheduleIdleStep(650, () => {
-      this.exploreCtrl?.preload();
+      void this.ensureExploreController().then((ctrl) => {
+        if (!this.disposed) {
+          ctrl?.preload();
+        }
+      });
     });
   }
 
@@ -1773,7 +1836,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
           },
         });
 
-        this.exploreCtrl = createExploreController({
+        this.exploreCtrlOptions = {
           scene: this.scene,
           camera: this.camera,
           domElement: this.renderer.domElement,
@@ -1788,7 +1851,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
           onAvatarReady: (avatarGroup, markRenderReady) =>
             this.warmUpAvatarShaders(avatarGroup, markRenderReady),
           onPointerLockChange: this.callbacks.onPointerLockChange,
-        });
+        };
 
         this.planarMirrors = createPlanarMirrors({
           roomRoot,
@@ -2927,10 +2990,12 @@ export class BedroomSceneController implements BedroomSceneHandle {
     if (isOpen === this.isPhoneContactsOpen()) {
       return;
     }
+    this.desiredPhoneOpen = isOpen;
     if (isOpen && !this.phoneRig) {
-      this.ensurePhoneRig();
+      void this.ensurePhoneRig();
+    } else {
+      this.phoneRig?.setOpen(isOpen);
     }
-    this.phoneRig?.setOpen(isOpen);
     if (isOpen && this.lastMonitorRect !== null) {
       this.lastMonitorRect = null;
       this.callbacks.onMonitorViewportChange(null);
@@ -2940,14 +3005,16 @@ export class BedroomSceneController implements BedroomSceneHandle {
   }
 
   isPhoneContactsOpen(): boolean {
-    return this.phoneRig?.isOpen() ?? false;
+    return this.phoneRig ? this.phoneRig.isOpen() : this.desiredPhoneOpen;
   }
 
   showPhoneToast(message: string) {
     if (!this.phoneRig) {
-      this.ensurePhoneRig();
+      this.pendingPhoneToast = message;
+      void this.ensurePhoneRig();
+      return;
     }
-    this.phoneRig?.showToast(message);
+    this.phoneRig.showToast(message);
     this.markSceneDirty();
   }
 
@@ -2970,10 +3037,8 @@ export class BedroomSceneController implements BedroomSceneHandle {
     this.armStage2OnFirstInteraction();
   }
 
-  setExploreMode(enable: boolean, skipReturnFly = false) {
+  private applyExploreMode(enable: boolean, skipReturnFly: boolean) {
     if (!this.exploreCtrl) return;
-    if (this.isPhoneContactsOpen()) this.setPhoneContactsOpen(false);
-    if (enable === this.isExploreMode()) return;
     if (enable) {
       this.monitorOS?.clearHover();
       this.bookRig?.closeFromHud();
@@ -2996,6 +3061,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
     }
     this.markSceneDirty();
     this.exploreCtrl.setActive(enable, skipReturnFly, (syncedPos, syncedTarget, skipFly) => {
+      this.desiredExploreActive = false;
       this.baseCamPos.copy(syncedPos);
       this.baseCamTarget.copy(syncedTarget);
       if (!skipFly) {
@@ -3009,8 +3075,26 @@ export class BedroomSceneController implements BedroomSceneHandle {
     this.callbacks.onExploreModeChange(this.exploreCtrl.isActive());
   }
 
+  setExploreMode(enable: boolean, skipReturnFly = false) {
+    if (!this.exploreCtrlOptions) return;
+    if (this.isPhoneContactsOpen()) this.setPhoneContactsOpen(false);
+    if (enable === this.isExploreMode()) return;
+    this.desiredExploreActive = enable;
+    this.desiredExploreSkipReturnFly = skipReturnFly;
+    if (!this.exploreCtrl) {
+      if (enable) {
+        this.callbacks.onExploreModeChange(true);
+        void this.ensureExploreController();
+      } else {
+        this.callbacks.onExploreModeChange(false);
+      }
+      return;
+    }
+    this.applyExploreMode(enable, skipReturnFly);
+  }
+
   isExploreMode(): boolean {
-    return this.exploreCtrl?.isActive() ?? false;
+    return this.exploreCtrl ? this.exploreCtrl.isActive() : this.desiredExploreActive;
   }
 
   setExploreMoveInput(right: number, forward: number) {

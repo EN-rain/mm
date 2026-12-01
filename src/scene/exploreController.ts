@@ -18,7 +18,7 @@ export interface ExploreController {
   dispose: () => void;
 }
 
-interface ExploreControllerOptions {
+export interface ExploreControllerOptions {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   domElement: HTMLCanvasElement;

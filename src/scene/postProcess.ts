@@ -674,11 +674,16 @@ export function createPostProcessPipeline(
           else setTimeout(resolve, 0);
         });
 
-      // 1. Pre-compile all 5 cel-shading & post-process fullscreen shaders (SSAO, bilateral denoise, bloom, ink outlines)
+      // 1. Pre-compile all 5 cel-shading & post-process fullscreen shaders, yielding between each
+      //    so drivers without KHR_parallel_shader_compile never stack all 5 links into one long task.
       await compileScene(aoScene, postCamera);
+      await yieldTick();
       await compileScene(aoBlurScene, postCamera);
+      await yieldTick();
       await compileScene(bloomExtractScene, postCamera);
+      await yieldTick();
       await compileScene(bloomBlurScene, postCamera);
+      await yieldTick();
       await compileScene(postScene, postCamera);
       await yieldTick();
 
@@ -726,6 +731,7 @@ export function createPostProcessPipeline(
             e.mesh.material = e.isArray ? e.normalMats : e.normalMats[0];
           }
 
+          await yieldTick();
           await compileScene(scene, cam);
 
           if (!isSoftwareGl) {
