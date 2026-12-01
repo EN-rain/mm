@@ -2140,8 +2140,18 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     };
   }
 
+  let lastEmittedPage = -1;
+  let lastEmittedTotalPages = -1;
+
   function emitPageState() {
-    onPageChange?.(getPageState());
+    if (!onPageChange) return;
+    const next = getPageState();
+    if (next.page === lastEmittedPage && next.totalPages === lastEmittedTotalPages) {
+      return;
+    }
+    lastEmittedPage = next.page;
+    lastEmittedTotalPages = next.totalPages;
+    onPageChange(next);
   }
 
   function startMobilePageTurn(direction: 'next' | 'prev', closeOnBounds = true): boolean {
@@ -2323,8 +2333,8 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
         stage = 1;
         bedroomAudio.playBookOpen();
         applySpreadTextures(1);
+        emitPageState();
       }
-      emitPageState();
     },
     closeFromHud() {
       if (stage !== 0) {

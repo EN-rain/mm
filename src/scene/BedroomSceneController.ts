@@ -30,6 +30,7 @@ import {
   isMobileCameraViewport,
   type AdaptedCameraMode,
 } from './mobileCamera';
+import { isPoseMatch } from './navGuards';
 
 import { acquireWebGLContext } from './webglBackend';
 import {
@@ -103,7 +104,17 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private baseCamTarget = new THREE.Vector3(-0.95, 1.15, -0.52);
   private camMode: CameraMode = 'default';
   private camFly: CameraFlyState | null = null;
+  private camFlyBuffer: CameraFlyState = {
+    fromPos: new THREE.Vector3(),
+    fromTarget: new THREE.Vector3(),
+    toPos: new THREE.Vector3(),
+    toTarget: new THREE.Vector3(),
+    t: 0,
+    dur: 1.05,
+  };
   private lastMonitorRect: MonitorViewportRect | null = null;
+  private viewportW = window.innerWidth;
+  private viewportH = window.innerHeight;
 
   private hoverMouse = { tx: 0, ty: 0, x: 0, y: 0 };
   private parAmp = { px: 0.016, py: 0.009, yaw: 0.01, pitch: 0.006 };
@@ -411,8 +422,8 @@ export class BedroomSceneController implements BedroomSceneHandle {
   };
 
   private onWindowPointerMove = (e: PointerEvent) => {
-    this.hoverMouse.tx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
-    this.hoverMouse.ty = -((e.clientY / Math.max(1, window.innerHeight)) * 2 - 1);
+    this.hoverMouse.tx = (e.clientX / Math.max(1, this.viewportW)) * 2 - 1;
+    this.hoverMouse.ty = -((e.clientY / Math.max(1, this.viewportH)) * 2 - 1);
     this.idleSettledFrames = 0;
     this.wakeFromSoftwareIdle();
   };
@@ -549,8 +560,8 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
     const isExplore = this.isExploreMode();
     const isLocked = isExplore && document.pointerLockElement === this.renderer.domElement;
-    const px = isLocked ? window.innerWidth * 0.5 : e.clientX;
-    const py = isLocked ? window.innerHeight * 0.5 : e.clientY;
+    const px = isLocked ? this.viewportW * 0.5 : e.clientX;
+    const py = isLocked ? this.viewportH * 0.5 : e.clientY;
 
     if (this.isPhoneBlockingMonitor()) {
       const hitPhone = this.phoneRig?.handlePointerMove(px, py) ?? false;
@@ -593,8 +604,8 @@ export class BedroomSceneController implements BedroomSceneHandle {
   };
 
   private getAdaptedPose(mode: AdaptedCameraMode) {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = this.viewportW;
+    const h = this.viewportH;
     const fov = getBaseCameraFov(w, h);
     if (mode === 'bookOpen') {
       return computeAdaptedCameraPose('bookOpen', this.bookOpenCamPos, this.bookOpenCamTarget, w, h, fov);
@@ -615,6 +626,8 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private onResize = () => {
     const w = window.innerWidth;
     const h = window.innerHeight;
+    this.viewportW = w;
+    this.viewportH = h;
     const p = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
     const nextBaseFov = getBaseCameraFov(w, h);
     this.camera.aspect = w / h;
@@ -645,14 +658,13 @@ export class BedroomSceneController implements BedroomSceneHandle {
   };
 
   private startCameraFly(toPos: THREE.Vector3, toTarget: THREE.Vector3, durationSec = 1.15) {
-    this.camFly = {
-      fromPos: this.baseCamPos.clone(),
-      fromTarget: this.baseCamTarget.clone(),
-      toPos: toPos.clone(),
-      toTarget: toTarget.clone(),
-      t: 0,
-      dur: durationSec,
-    };
+    this.camFlyBuffer.fromPos.copy(this.baseCamPos);
+    this.camFlyBuffer.fromTarget.copy(this.baseCamTarget);
+    this.camFlyBuffer.toPos.copy(toPos);
+    this.camFlyBuffer.toTarget.copy(toTarget);
+    this.camFlyBuffer.t = 0;
+    this.camFlyBuffer.dur = durationSec;
+    this.camFly = this.camFlyBuffer;
   }
 
   private animateSecondaryPropSettle(root: THREE.Object3D, freezeAfter = true) {
@@ -716,8 +728,8 @@ export class BedroomSceneController implements BedroomSceneHandle {
         }
         this.callbacks.onOpenLetterPrompt?.();
       },
-      getBaseFov: () => getBaseCameraFov(window.innerWidth, window.innerHeight),
-      getViewportSize: () => ({ width: window.innerWidth, height: window.innerHeight }),
+      getBaseFov: () => getBaseCameraFov(this.viewportW, this.viewportH),
+      getViewportSize: () => ({ width: this.viewportW, height: this.viewportH }),
       onAssetReady: (phoneRoot) => {
         if (this.disposed) return;
         void warmUpObjectShadersAndTextures(
@@ -1718,7 +1730,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
           maxAniso,
           normalMatFront: this.normalMatFront,
           meshEntries: this.meshEntries,
-          isMobileViewport: () => isMobileCameraViewport(window.innerWidth, window.innerHeight),
+          isMobileViewport: () => isMobileCameraViewport(this.viewportW, this.viewportH),
           shouldPauseWarmup: this.isNavTransitionActive,
           onTextureReady: (tex) => {
             if (!this.disposed && !this.isSoftwareGl && typeof this.renderer.initTexture === 'function') {
@@ -2584,7 +2596,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
 
   private syncMonitorViewportRect() {
     if (this.camMode !== 'works' && this.lastMonitorRect === null) return;
-    const baseFov = getBaseCameraFov(window.innerWidth, window.innerHeight);
+    const baseFov = getBaseCameraFov(this.viewportW, this.viewportH);
     const fovSettled = Math.abs(this.camera.fov - baseFov) < 0.08;
     const shouldShow =
       this.camMode === 'works' &&
@@ -2602,7 +2614,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
       return;
     }
 
-    const nextRect = this.monitorOS!.getViewportRect();
+    const nextRect = this.monitorOS!.getViewportRect(this.viewportW, this.viewportH);
     if (!nextRect) {
       if (this.lastMonitorRect !== null) {
         this.lastMonitorRect = null;
@@ -2809,19 +2821,30 @@ export class BedroomSceneController implements BedroomSceneHandle {
     }
   };
 
+  private isTargetingAdaptedPose(targetMode: AdaptedCameraMode, posePos: THREE.Vector3, poseTarget: THREE.Vector3): boolean {
+    if (this.camMode !== targetMode) return false;
+    if (this.camFly) {
+      return isPoseMatch(this.camFly.toPos, this.camFly.toTarget, posePos, poseTarget);
+    }
+    return isPoseMatch(this.baseCamPos, this.baseCamTarget, posePos, poseTarget);
+  }
+
   // Public BedroomSceneHandle API
   focusAboutBook() {
     if (this.isPhoneContactsOpen()) this.setPhoneContactsOpen(false);
     this.monitorOS?.clearHover();
     const pose = this.getAdaptedPose('bookOpen');
-    const alreadyAtBook =
-      this.camMode === 'bookOpen' &&
-      !this.camFly &&
-      this.baseCamPos.distanceToSquared(pose.pos) < 1e-4;
+    const alreadyTargetingBook = this.isTargetingAdaptedPose('bookOpen', pose.pos, pose.target);
+    if (alreadyTargetingBook && (this.bookRig?.getPageState().page ?? 0) >= 1) {
+      return;
+    }
+    const prevMode = this.camMode;
     this.camMode = 'bookOpen';
     this.markSceneDirty();
-    this.callbacks.onSectionChange('about');
-    if (!alreadyAtBook) {
+    if (prevMode !== 'bookOpen') {
+      this.callbacks.onSectionChange('about');
+    }
+    if (!alreadyTargetingBook) {
       this.startCameraFly(pose.pos, pose.target, 1.05);
     }
     this.bookRig?.openFromHud();
@@ -2839,23 +2862,30 @@ export class BedroomSceneController implements BedroomSceneHandle {
   focusWorksDesktop() {
     if (!this.monitorOS) return;
     if (this.isPhoneContactsOpen()) this.setPhoneContactsOpen(false);
+    const worksPose = this.getAdaptedPose('works');
+    const alreadyTargetingWorks = this.isTargetingAdaptedPose(
+      'works',
+      worksPose.pos,
+      worksPose.target,
+    );
+    if (alreadyTargetingWorks && this.monitorOS.getPowerState() !== 'off') {
+      return;
+    }
     this.bookRig?.closeFromHud();
     this.monitorOS.powerOn();
-    const worksPose = this.getAdaptedPose('works');
-    const alreadyAtWorks =
-      this.camMode === 'works' &&
-      !this.camFly &&
-      this.baseCamPos.distanceToSquared(worksPose.pos) < 1e-4;
-    if (alreadyAtWorks) {
+    if (alreadyTargetingWorks && !this.camFly) {
       this.parAmp.px = 0;
       this.parAmp.py = 0;
       this.parAmp.yaw = 0;
       this.parAmp.pitch = 0;
     }
+    const prevMode = this.camMode;
     this.camMode = 'works';
     this.markSceneDirty();
-    this.callbacks.onSectionChange('works');
-    if (!alreadyAtWorks) {
+    if (prevMode !== 'works') {
+      this.callbacks.onSectionChange('works');
+    }
+    if (!alreadyTargetingWorks) {
       this.startCameraFly(worksPose.pos, worksPose.target, 1.05);
     }
   }
@@ -2888,7 +2918,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
   }
 
   setPhoneContactsOpen(isOpen: boolean) {
-    if (!isOpen && !this.isPhoneContactsOpen()) {
+    if (isOpen === this.isPhoneContactsOpen()) {
       return;
     }
     if (isOpen && !this.phoneRig) {
@@ -2927,6 +2957,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
   setExploreMode(enable: boolean, skipReturnFly = false) {
     if (!this.exploreCtrl) return;
     if (this.isPhoneContactsOpen()) this.setPhoneContactsOpen(false);
+    if (enable === this.isExploreMode()) return;
     if (enable) {
       this.monitorOS?.clearHover();
       this.bookRig?.closeFromHud();
@@ -2974,15 +3005,24 @@ export class BedroomSceneController implements BedroomSceneHandle {
   }
 
   resetCamera() {
-    if (this.isPhoneContactsOpen()) this.setPhoneContactsOpen(false);
     if (this.isExploreMode()) return;
+    if (this.isPhoneContactsOpen()) this.setPhoneContactsOpen(false);
+    const pose = this.getAdaptedPose('default');
+    const alreadyTargetingDefault = this.isTargetingAdaptedPose('default', pose.pos, pose.target);
+    if (alreadyTargetingDefault && (this.bookRig?.getPageState().page ?? 0) === 0) {
+      return;
+    }
     this.monitorOS?.clearHover();
     this.bookRig?.closeFromHud();
+    const prevMode = this.camMode;
     this.camMode = 'default';
     this.markSceneDirty();
-    this.callbacks.onSectionChange(null);
-    const pose = this.getAdaptedPose('default');
-    this.startCameraFly(pose.pos, pose.target, 0.95);
+    if (prevMode !== 'default') {
+      this.callbacks.onSectionChange(null);
+    }
+    if (!alreadyTargetingDefault) {
+      this.startCameraFly(pose.pos, pose.target, 0.95);
+    }
   }
 
   dispose() {

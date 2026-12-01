@@ -38,7 +38,7 @@ export interface MonitorOSController {
   getPowerState: () => MonitorPowerState;
   setActiveApp: (appId: DesktopAppId | null) => void;
   syncDesktopState: (state: DesktopSyncedState) => boolean;
-  getViewportRect: () => MonitorViewportRect | null;
+  getViewportRect: (viewportW?: number, viewportH?: number) => MonitorViewportRect | null;
   hitScreen: (clientX: number, clientY: number) => boolean;
   clearHover: () => void;
   handlePointerUp: (clientX: number, clientY: number) => boolean;
@@ -1253,10 +1253,10 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       }
       return true;
     },
-    getViewportRect(): MonitorViewportRect | null {
+    getViewportRect(viewportW?: number, viewportH?: number): MonitorViewportRect | null {
       camera.updateMatrixWorld();
-      const w = domElement.clientWidth || window.innerWidth || 1;
-      const h = domElement.clientHeight || window.innerHeight || 1;
+      const w = viewportW || domElement.clientWidth || window.innerWidth || 1;
+      const h = viewportH || domElement.clientHeight || window.innerHeight || 1;
 
       const corners = [cornerTL, cornerTR, cornerBL, cornerBR];
       for (let i = 0; i < 4; i++) {

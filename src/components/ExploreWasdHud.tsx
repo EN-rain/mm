@@ -45,18 +45,21 @@ export const ExploreWasdHud = memo(function ExploreWasdHud({
   const [kbPressed, setKbPressed] = useState<Record<WasdKey, boolean>>(EMPTY_KEYS);
   const [pointerKey, setPointerKey] = useState<WasdKey | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const pointerKeyRef = useRef<WasdKey | null>(null);
 
   const releasePointerKey = useCallback(() => {
-    if (activePointerIdRef.current !== null) {
-      activePointerIdRef.current = null;
+    if (activePointerIdRef.current === null && pointerKeyRef.current === null) {
+      return;
     }
+    activePointerIdRef.current = null;
+    pointerKeyRef.current = null;
     setPointerKey(null);
     onMove(0, 0);
   }, [onMove]);
 
   useEffect(() => {
     if (!visible || !active) {
-      setKbPressed(EMPTY_KEYS);
+      setKbPressed((prev) => (prev === EMPTY_KEYS ? prev : EMPTY_KEYS));
       releasePointerKey();
       return;
     }
@@ -102,6 +105,7 @@ export const ExploreWasdHud = memo(function ExploreWasdHud({
     } catch {
       // Ignore synthetic pointer events
     }
+    pointerKeyRef.current = key;
     setPointerKey(key);
     const [right, forward] = KEY_VECTORS[key];
     onMove(right, forward);

@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DesktopIconPos,
   DesktopSyncedState,
@@ -132,7 +132,7 @@ const DesktopWallpaper = memo(function DesktopWallpaper() {
   );
 });
 
-export function DesktopMonitorOverlay({
+export const DesktopMonitorOverlay = memo(function DesktopMonitorOverlay({
   rect,
   activeAppId,
   visible,
@@ -243,8 +243,14 @@ export function DesktopMonitorOverlay({
     ? (DESKTOP_APPS.find((app) => app.id === activeAppId) ?? null)
     : null;
 
-  const scaleX = rect && rect.width >= 80 ? rect.width / MONITOR_VIRTUAL_W : 1;
-  const scaleY = rect && rect.height >= 60 ? rect.height / MONITOR_VIRTUAL_H : 1;
+  const lastRectRef = useRef<MonitorViewportRect | null>(null);
+  if (rect !== null) {
+    lastRectRef.current = rect;
+  }
+  const boxRect = rect ?? lastRectRef.current;
+
+  const scaleX = boxRect && boxRect.width >= 80 ? boxRect.width / MONITOR_VIRTUAL_W : 1;
+  const scaleY = boxRect && boxRect.height >= 60 ? boxRect.height / MONITOR_VIRTUAL_H : 1;
 
   // Dismiss taskbar context menu when overlay hides or user presses Escape
   useEffect(() => {
@@ -314,10 +320,13 @@ export function DesktopMonitorOverlay({
   };
 
   const isBootingOrOff = pcPowerState !== 'on';
-  const bootElapsedMs =
-    pcPowerState === 'booting' && pcBootStartedAt !== null
-      ? Math.min(MONITOR_BOOT_DURATION_MS, Math.max(0, performance.now() - pcBootStartedAt))
-      : 0;
+  const bootElapsedMs = useMemo(
+    () =>
+      pcPowerState === 'booting' && pcBootStartedAt !== null
+        ? Math.min(MONITOR_BOOT_DURATION_MS, Math.max(0, performance.now() - pcBootStartedAt))
+        : 0,
+    [pcPowerState, pcBootStartedAt],
+  );
   const bootOrbitPeriodMs = Math.round(MONITOR_BOOT_DURATION_MS / 2.25);
   const bootDotStepMs = MONITOR_BOOT_DURATION_MS * (0.085 / 2.25);
   const bootWelcomeDelayMs = Math.round(MONITOR_BOOT_DURATION_MS * 0.72 - bootElapsedMs);
@@ -329,10 +338,10 @@ export function DesktopMonitorOverlay({
   return (
     <div
       style={{
-        left: rect ? `${rect.left}px` : '0px',
-        top: rect ? `${rect.top}px` : '0px',
-        width: rect ? `${rect.width}px` : '0px',
-        height: rect ? `${rect.height}px` : '0px',
+        left: boxRect ? `${boxRect.left}px` : '0px',
+        top: boxRect ? `${boxRect.top}px` : '0px',
+        width: boxRect ? `${boxRect.width}px` : '1px',
+        height: boxRect ? `${boxRect.height}px` : '1px',
         opacity: isOverlayInteractive ? 1 : 0,
         visibility: isOverlayInteractive ? 'visible' : 'hidden',
         pointerEvents: isOverlayInteractive ? 'auto' : 'none',
@@ -904,4 +913,4 @@ export function DesktopMonitorOverlay({
       </div>
     </div>
   );
-}
+});

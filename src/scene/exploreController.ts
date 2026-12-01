@@ -1626,6 +1626,13 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     }
   }
 
+  let lastEmittedPointerLockActive = false;
+  function emitPointerLockActive(nextActive: boolean) {
+    if (nextActive === lastEmittedPointerLockActive) return;
+    lastEmittedPointerLockActive = nextActive;
+    onPointerLockChange(nextActive);
+  }
+
   function setFreeLook(next: boolean) {
     const enable = Boolean(next) && exploreActive && getPhoneProgress() <= 0.05;
     freeLookEnabled = enable;
@@ -1655,7 +1662,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
 
     syncFreeLookCursor();
     const locked = exploreActive && document.pointerLockElement === domElement;
-    onPointerLockChange(exploreActive && (locked || freeLookEnabled));
+    emitPointerLockActive(exploreActive && (locked || freeLookEnabled));
   }
 
   function updatePointerLock() {
@@ -1670,7 +1677,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
     }
     wasPointerLocked = locked;
     syncFreeLookCursor();
-    onPointerLockChange(exploreActive && (locked || freeLookEnabled));
+    emitPointerLockActive(exploreActive && (locked || freeLookEnabled));
   }
 
   function onKeyDown(e: KeyboardEvent) {
@@ -1699,9 +1706,9 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
   }
 
   function onWindowBlur() {
-    Object.keys(exploreKeys).forEach((k) => {
+    for (const k in exploreKeys) {
       exploreKeys[k] = false;
-    });
+    }
     exploreDragging = false;
     if (freeLookEnabled) {
       setFreeLook(false);
@@ -1855,9 +1862,9 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         domElement.style.cursor = 'grab';
       } else {
         exploreEnterFly = null;
-        Object.keys(exploreKeys).forEach((k) => {
+        for (const k in exploreKeys) {
           exploreKeys[k] = false;
-        });
+        }
         exploreDragging = false;
         exploreDragPointerId = null;
         freeLookEnabled = false;
@@ -1878,8 +1885,8 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         mitaBodyGroup.visible = false;
 
         _lookDir.set(0, 0, -1).applyQuaternion(camera.quaternion);
-        const syncedTarget = camera.position.clone().addScaledVector(_lookDir, 0.9);
-        onExitSyncCamera(camera.position.clone(), syncedTarget, skipReturnFly);
+        _vP.copy(camera.position).addScaledVector(_lookDir, 0.9);
+        onExitSyncCamera(camera.position, _vP, skipReturnFly);
       }
     },
     update(dt: number) {

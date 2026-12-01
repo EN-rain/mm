@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LoaderOverlay } from './components/LoaderOverlay';
 import { HudNav } from './components/HudNav';
 import { AboutBookNavHud } from './components/AboutBookNavHud';
@@ -43,6 +43,7 @@ const MobileExploreJoystick = lazy(() =>
   })),
 );
 import { bedroomAudio } from './scene/bedroomAudio';
+import { isBookPageStateEqual } from './scene/navGuards';
 import type {
   BedroomSceneHandle,
   BookPageState,
@@ -288,7 +289,7 @@ export function App() {
   }, []);
 
   const handleBookPageChange = useCallback((nextState: BookPageState) => {
-    setBookPageState(nextState);
+    setBookPageState((prev) => (isBookPageStateEqual(prev, nextState) ? prev : nextState));
   }, []);
 
   const handleTurnBookPage = useCallback((direction: 'prev' | 'next') => {
@@ -386,9 +387,23 @@ export function App() {
     [isMobile],
   );
 
+  const keyNavStateRef = useRef({
+    activeSection,
+    activeDesktopApp,
+    certPreview,
+    contactsModalOpen,
+  });
+  keyNavStateRef.current = {
+    activeSection,
+    activeDesktopApp,
+    certPreview,
+    contactsModalOpen,
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && contactsModalOpen) {
+      const st = keyNavStateRef.current;
+      if (e.key === 'Escape' && st.contactsModalOpen) {
         setContactsModalOpen(false);
         return;
       }
@@ -400,7 +415,7 @@ export function App() {
       }
 
       if (e.key === 'Escape') {
-        if (certPreview !== null) {
+        if (st.certPreview !== null) {
           setCertPreview(null);
           return;
         }
@@ -409,11 +424,11 @@ export function App() {
           scene.setPhoneContactsOpen(false);
           return;
         }
-        if (activeDesktopApp !== null) {
+        if (st.activeDesktopApp !== null) {
           setActiveDesktopApp(null);
           return;
         }
-        if (activeSection === 'works' || activeSection === 'about') {
+        if (st.activeSection === 'works' || st.activeSection === 'about') {
           scene?.resetCamera();
           setActiveSection(null);
         }
@@ -423,8 +438,8 @@ export function App() {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
 
       const isTypingInTypeDuel =
-        activeDesktopApp === 'typeduel' &&
-        activeSection === 'works' &&
+        st.activeDesktopApp === 'typeduel' &&
+        st.activeSection === 'works' &&
         document.querySelector('[data-app-view="demo"]') !== null;
       if (isTypingInTypeDuel) return;
 
@@ -449,7 +464,7 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeSection, activeDesktopApp, certPreview, contactsModalOpen]);
+  }, []);
 
   useEffect(() => {
     return bedroomAudio.initAutoStart();
@@ -554,6 +569,19 @@ export function App() {
     const timerId = window.setTimeout(syncSeo, 1250);
     return () => window.clearTimeout(timerId);
   }, [activeSection, activeDesktopApp, isExploreActive, isPhoneOpen]);
+
+  const exploreWasdSlot = useMemo(
+    () => (
+      <ExploreWasdHud
+        visible={!isMobile}
+        active={isExploreActive}
+        freeLookActive={isPointerLocked}
+        onMove={handleExploreMove}
+        onToggleFreeLook={handleToggleExploreFreeLook}
+      />
+    ),
+    [isMobile, isExploreActive, isPointerLocked, handleExploreMove, handleToggleExploreFreeLook],
+  );
 
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#f6d8e2]">
@@ -662,15 +690,7 @@ export function App() {
 
       <VisitorCounterHud
         visible={isLoaded && !showMobileProjectPage && !(isMobile && isExploreActive && !isPhoneOpen)}
-        topSlot={
-          <ExploreWasdHud
-            visible={!isMobile}
-            active={isExploreActive}
-            freeLookActive={isPointerLocked}
-            onMove={handleExploreMove}
-            onToggleFreeLook={handleToggleExploreFreeLook}
-          />
-        }
+        topSlot={exploreWasdSlot}
       />
 
       <PerfHud subscribe={subscribePerf} visible={isLoaded && !showMobileProjectPage} />

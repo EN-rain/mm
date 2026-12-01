@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
+import { memo, useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import type { NavSection } from '../types/scene';
 import { bedroomAudio } from '../scene/bedroomAudio';
@@ -50,7 +50,7 @@ function EnMonogramMark({ compact = false }: { compact?: boolean }) {
   );
 }
 
-export function HudNav({
+export const HudNav = memo(function HudNav({
   activeSection,
   isPhoneOpen,
   isExploreActive,
@@ -203,17 +203,27 @@ export function HudNav({
     let rafId = 0;
     let disposed = false;
     let lastTransform = '';
+    const mq = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 640px)') : null;
+    let isDesktopTilt = mq ? mq.matches : true;
+
+    const onMqChange = (e: MediaQueryListEvent) => {
+      isDesktopTilt = e.matches;
+      if (!isDesktopTilt && rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+    mq?.addEventListener?.('change', onMqChange);
 
     const gaze = { rx: 0, ry: 0, targetRx: 0, targetRy: 0 };
 
     const scheduleTick = () => {
-      if (disposed || rafId !== 0 || document.hidden) return;
-      const el = deckRef.current;
-      if (!el || el.offsetParent === null) return;
+      if (disposed || rafId !== 0 || document.hidden || !isDesktopTilt || !deckRef.current) return;
       rafId = requestAnimationFrame(animate);
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (!isDesktopTilt) return;
       const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
       const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
       gaze.targetRy = nx * 4.5;
@@ -222,6 +232,7 @@ export function HudNav({
     };
 
     const onPointerLeave = () => {
+      if (!isDesktopTilt) return;
       gaze.targetRx = 0;
       gaze.targetRy = 0;
       scheduleTick();
@@ -232,9 +243,9 @@ export function HudNav({
 
     function animate() {
       rafId = 0;
-      if (disposed || document.hidden) return;
+      if (disposed || document.hidden || !isDesktopTilt) return;
       const el = deckRef.current;
-      if (!el || el.offsetParent === null) return;
+      if (!el) return;
 
       const dx = gaze.targetRx - gaze.rx;
       const dy = gaze.targetRy - gaze.ry;
@@ -257,6 +268,7 @@ export function HudNav({
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
+      mq?.removeEventListener?.('change', onMqChange);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerleave', onPointerLeave);
     };
@@ -497,4 +509,4 @@ export function HudNav({
       </header>
     </>
   );
-}
+});
