@@ -136,7 +136,7 @@ export function ContactsModal({ open, onClose, onLetterSent }: ContactsModalProp
       onClick={(e) => {
         if (e.target === e.currentTarget) resetAndClose();
       }}
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-[#1c101a]/45 p-4 backdrop-blur-[2px] transition-opacity duration-150 sm:p-6 ${
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-[#1c101a]/56 p-4 transition-opacity duration-150 sm:p-6 ${
         open
           ? 'pointer-events-auto visible opacity-100'
           : 'pointer-events-none invisible opacity-0'

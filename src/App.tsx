@@ -72,17 +72,16 @@ export function App() {
   const loadedPendingRef = useRef(false);
   const sceneMountedRef = useRef(false);
 
-  // Frame-budgeted 60 FPS loading effect: paints the initial blush loader on frame 0,
+  // Frame-budgeted loading effect: paints the initial blush loader on frame 0,
   // mounts the lazy 3D WebGL chunk on frame 1, and steps the 00% counter within a strict
-  // per-frame CPU budget while 3D assets stream into memory.
+  // per-frame CPU budget at native display refresh rate (60Hz / 120Hz / 144Hz / 240Hz+).
   useEffect(() => {
     if (isLoaded) return;
 
     let cancelled = false;
     let rafId = 0;
     let lastFrameTs = performance.now();
-    let lastCommitTs = lastFrameTs;
-    const COMMIT_MIN_INTERVAL_MS = 12.5; // Lock React commits to <= 60 FPS without skipping 60Hz jitter
+    let lastStatusCommitTs = lastFrameTs;
     const FRAME_BUDGET_MS = 6;
 
     const tickProgress = (now: number) => {
@@ -120,19 +119,18 @@ export function App() {
       const progressChanged = nextInt !== committedLoadIntRef.current;
       const statusChanged = nextStatus !== committedLoadStatusRef.current;
 
-      const sinceCommitMs = now - lastCommitTs;
+      const sinceStatusCommitMs = now - lastStatusCommitTs;
       const withinBudget = performance.now() - frameStartMs < FRAME_BUDGET_MS;
-      const cadenceReady = sinceCommitMs >= COMMIT_MIN_INTERVAL_MS;
 
       if (withinBudget && (progressChanged || statusChanged)) {
-        if (progressChanged && (cadenceReady || nextInt === 100)) {
+        if (progressChanged) {
           committedLoadIntRef.current = nextInt;
           setLoadProgress(nextInt);
-          lastCommitTs = now;
         }
-        if (statusChanged && (progressChanged || sinceCommitMs >= 120)) {
+        if (statusChanged && (progressChanged || sinceStatusCommitMs >= 120)) {
           committedLoadStatusRef.current = nextStatus;
           setLoadStatus(nextStatus);
+          lastStatusCommitTs = now;
         }
       }
 
@@ -167,7 +165,9 @@ export function App() {
   const [activeDesktopApp, setActiveDesktopApp] = useState<DesktopAppId | null>(null);
   const [hasEnteredWorks, setHasEnteredWorks] = useState(false);
   const [hasOpenedMobileProject, setHasOpenedMobileProject] = useState(false);
+  const [isRevealComplete, setIsRevealComplete] = useState(false);
   const [bookPageState, setBookPageState] = useState<BookPageState>({ page: 0, totalPages: 6 });
+  const [isAboutHudReady, setIsAboutHudReady] = useState(false);
   const perfListenersRef = useRef(new Set<(metrics: PerfMetrics) => void>());
   const latestPerfRef = useRef<PerfMetrics>({ fps: 60, cpu: 0, frameMs: 16.7 });
   const handlePerfUpdate = useCallback((metrics: PerfMetrics) => {
@@ -182,40 +182,63 @@ export function App() {
     };
   }, []);
 
-  // Idle-prefetch and pre-mount Works overlay / Explore joystick chunks after 3D scene finishes loading
+  // Idle-prefetch and pre-mount Works overlay / Explore joystick cleanly AFTER the intro reveal finishes
   useEffect(() => {
-    if (!isLoaded) return;
+    if (!isLoaded || !isRevealComplete) return;
     let cancelled = false;
+    let delayId = 0;
+    let idleId = 0;
+    let mountTimerId = 0;
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const scheduleMount = () => {
+      if (cancelled) return;
+      if (typeof w.requestIdleCallback === 'function') {
+        idleId = w.requestIdleCallback(() => {
+          if (!cancelled) setHasEnteredWorks(true);
+        }, { timeout: 900 });
+      } else {
+        mountTimerId = window.setTimeout(() => {
+          if (!cancelled) setHasEnteredWorks(true);
+        }, 150);
+      }
+    };
+
     const prefetch = () => {
       if (cancelled) return;
       if (isMobile) {
         void loadMobileProjectPage();
         void loadMobileExploreJoystick();
       } else {
-        void loadDesktopMonitorOverlay().then((mod) => {
+        void loadDesktopMonitorOverlay().then(async (mod) => {
           if (cancelled) return;
-          mod.prewarmDesktopOverlayAssets?.();
-          setHasEnteredWorks(true);
+          if (mod.prewarmDesktopOverlayAssets) {
+            await mod.prewarmDesktopOverlayAssets();
+          }
+          scheduleMount();
         });
       }
     };
-    const w = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (typeof w.requestIdleCallback === 'function') {
-      const id = w.requestIdleCallback(prefetch, { timeout: 2200 });
-      return () => {
-        cancelled = true;
-        w.cancelIdleCallback?.(id);
-      };
-    }
-    const id = window.setTimeout(prefetch, 900);
+
+    delayId = window.setTimeout(() => {
+      if (cancelled) return;
+      if (typeof w.requestIdleCallback === 'function') {
+        idleId = w.requestIdleCallback(prefetch, { timeout: 900 });
+      } else {
+        prefetch();
+      }
+    }, 450);
+
     return () => {
       cancelled = true;
-      window.clearTimeout(id);
+      window.clearTimeout(delayId);
+      window.clearTimeout(mountTimerId);
+      if (idleId !== 0) w.cancelIdleCallback?.(idleId);
     };
-  }, [isLoaded, isMobile]);
+  }, [isLoaded, isRevealComplete, isMobile]);
 
   useEffect(() => {
     if (activeSection === 'works' || monitorRect !== null) {
@@ -241,6 +264,11 @@ export function App() {
     targetLoadProgressRef.current = 100;
     targetLoadStatusRef.current = 'Ready';
     loadedPendingRef.current = true;
+  }, []);
+
+  const handleRevealComplete = useCallback(() => {
+    setIsRevealComplete(true);
+    sceneRef.current?.notifyRevealComplete?.();
   }, []);
 
   const handlePhoneOpenChange = useCallback((open: boolean) => {
@@ -290,6 +318,10 @@ export function App() {
 
   const handleBookPageChange = useCallback((nextState: BookPageState) => {
     setBookPageState((prev) => (isBookPageStateEqual(prev, nextState) ? prev : nextState));
+  }, []);
+
+  const handleAboutHudReadyChange = useCallback((ready: boolean) => {
+    setIsAboutHudReady(ready);
   }, []);
 
   const handleTurnBookPage = useCallback((direction: 'prev' | 'next') => {
@@ -565,8 +597,8 @@ export function App() {
       return;
     }
 
-    // Defer document <head> / JSON-LD updates past the 1.05s camera fly so nav transitions never stutter
-    const timerId = window.setTimeout(syncSeo, 1250);
+    // Defer document <head> / JSON-LD updates past camera fly transitions so nav never stutters
+    const timerId = window.setTimeout(syncSeo, 1100);
     return () => window.clearTimeout(timerId);
   }, [activeSection, activeDesktopApp, isExploreActive, isPhoneOpen]);
 
@@ -615,6 +647,7 @@ export function App() {
           <BedroomCanvas
             ref={sceneRef}
             isLoading={!isLoaded}
+            isRevealed={isRevealComplete}
             onProgress={handleProgress}
             onLoaded={handleLoaded}
             onPhoneOpenChange={handlePhoneOpenChange}
@@ -626,6 +659,7 @@ export function App() {
             onOpenDesktopApp={handleOpenDesktopApp}
             onSectionChange={handleSectionChange}
             onBookPageChange={handleBookPageChange}
+            onAboutHudReadyChange={handleAboutHudReadyChange}
             onSelectCertificate={handleSelectCertificate}
             onPerfUpdate={handlePerfUpdate}
             occluded={showMobileProjectPage}
@@ -662,6 +696,7 @@ export function App() {
         progress={loadProgress}
         status={loadStatus}
         hidden={isLoaded}
+        onRevealComplete={handleRevealComplete}
       />
 
       <HudNav
@@ -673,20 +708,22 @@ export function App() {
         onHome={handleHome}
       />
 
-      <AboutBookNavHud
-        visible={
-          isLoaded &&
-          activeSection === 'about' &&
-          !isExploreActive &&
-          !isPhoneOpen &&
-          !showMobileProjectPage &&
-          certPreview === null &&
-          bookPageState.page >= 1
-        }
-        page={bookPageState.page}
-        totalPages={bookPageState.totalPages}
-        onTurnPage={handleTurnBookPage}
-      />
+      {isLoaded && (
+        <AboutBookNavHud
+          visible={
+            isAboutHudReady &&
+            activeSection === 'about' &&
+            !isExploreActive &&
+            !isPhoneOpen &&
+            !showMobileProjectPage &&
+            certPreview === null &&
+            bookPageState.page >= 1
+          }
+          page={bookPageState.page}
+          totalPages={bookPageState.totalPages}
+          onTurnPage={handleTurnBookPage}
+        />
+      )}
 
       <VisitorCounterHud
         visible={isLoaded && !showMobileProjectPage && !(isMobile && isExploreActive && !isPhoneOpen)}

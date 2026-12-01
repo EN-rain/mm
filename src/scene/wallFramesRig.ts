@@ -5,6 +5,7 @@ import { linearHex } from './colorUtils';
 
 export interface WallFramesRigController {
   group: THREE.Group;
+  waitReady: () => Promise<void>;
   dispose: () => void;
 }
 
@@ -807,8 +808,35 @@ export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigCo
   roomRoot.add(group);
 
   let disposed = false;
+  let pendingTaskTimerId = 0;
+  const pendingFrameTasks: Array<() => void> = [];
+  const artworkReadyPromises: Promise<void>[] = [];
   const disposables: Array<{ dispose: () => void }> = [];
   const addedEntries: MeshNormalEntry[] = [];
+
+  const pumpPendingFrameTasks = () => {
+    pendingTaskTimerId = 0;
+    if (disposed || pendingFrameTasks.length === 0) return;
+    if (shouldPause?.()) {
+      pendingTaskTimerId = window.setTimeout(pumpPendingFrameTasks, 60);
+      return;
+    }
+    const next = pendingFrameTasks.shift();
+    next?.();
+    if (!disposed && pendingFrameTasks.length > 0) {
+      pendingTaskTimerId = window.setTimeout(pumpPendingFrameTasks, 0);
+    } else if (!disposed) {
+      onAssetLoaded?.();
+    }
+  };
+
+  const enqueueFrameTask = (task: () => void) => {
+    if (disposed) return;
+    pendingFrameTasks.push(task);
+    if (pendingTaskTimerId === 0) {
+      pendingTaskTimerId = window.setTimeout(pumpPendingFrameTasks, 0);
+    }
+  };
 
   const track = <T extends { dispose: () => void }>(item: T): T => {
     disposables.push(item);
@@ -1071,20 +1099,9 @@ export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigCo
       0.0095,
     );
 
-    // 4. Artwork print plane (kept individual for per-print textures)
-    let artTex: THREE.Texture;
-    if (spec.artwork.kind === 'procedural') {
-      artTex = track(
-        createProceduralArtworkTexture(
-          spec.artwork.id,
-          spec.artwork.w,
-          spec.artwork.h,
-          maxAniso,
-        ),
-      );
-    } else {
-      artTex = track(createFallbackPrintTexture(spec.artwork.bgFallback));
-    }
+    // 4. Artwork print plane (mounts lightweight placeholder immediately, then upgrades 1 artwork per idle frame)
+    const fallbackColor = spec.artwork.kind === 'url' ? spec.artwork.bgFallback : '#f4ebe2';
+    const artTex: THREE.Texture = track(createFallbackPrintTexture(fallbackColor));
 
     const artMat = track(
       new THREE.MeshLambertMaterial({
@@ -1106,38 +1123,65 @@ export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigCo
     group.add(artMesh);
     registerSolidMesh(artMesh);
 
-    if (spec.artwork.kind === 'url') {
-      const targetUrl = spec.artwork.url;
-      texLoader.load(
-        targetUrl,
-        (loadedTex) => {
-          if (disposed) {
-            loadedTex.dispose();
-            return;
-          }
-          loadedTex.colorSpace = THREE.SRGBColorSpace;
-          loadedTex.anisotropy = Math.min(maxAniso, 8);
-          loadedTex.needsUpdate = true;
-          track(loadedTex);
-
-          const applyLoadedTexture = () => {
-            if (disposed) return;
-            if (shouldPause?.()) {
-              window.setTimeout(applyLoadedTexture, 48);
-              return;
+    if (spec.artwork.kind === 'procedural') {
+      const procArtwork = spec.artwork;
+      artworkReadyPromises.push(
+        new Promise<void>((resolve) => {
+          enqueueFrameTask(() => {
+            try {
+              if (!disposed) {
+                const procTex = track(
+                  createProceduralArtworkTexture(
+                    procArtwork.id,
+                    procArtwork.w,
+                    procArtwork.h,
+                    maxAniso,
+                  ),
+                );
+                onTextureReady?.(procTex);
+                artMat.map = procTex;
+                artMat.emissiveMap = procTex;
+                artMat.needsUpdate = true;
+                artTex.dispose();
+              }
+            } finally {
+              resolve();
             }
-            onTextureReady?.(loadedTex);
-            artMat.map = loadedTex;
-            artMat.emissiveMap = loadedTex;
-            artMat.needsUpdate = true;
-            onAssetLoaded?.();
-          };
-          applyLoadedTexture();
-        },
-        undefined,
-        (err) => {
-          console.error(`Failed to load wall print ${targetUrl}:`, err);
-        },
+          });
+        }),
+      );
+    } else {
+      const targetUrl = spec.artwork.url;
+      artworkReadyPromises.push(
+        new Promise<void>((resolve) => {
+          texLoader.load(
+            targetUrl,
+            (loadedTex) => {
+              if (disposed) {
+                loadedTex.dispose();
+                resolve();
+                return;
+              }
+              loadedTex.colorSpace = THREE.SRGBColorSpace;
+              loadedTex.anisotropy = Math.min(maxAniso, 8);
+              loadedTex.needsUpdate = true;
+              track(loadedTex);
+
+              onTextureReady?.(loadedTex);
+              artMat.map = loadedTex;
+              artMat.emissiveMap = loadedTex;
+              artMat.needsUpdate = true;
+              artTex.dispose();
+              onAssetLoaded?.();
+              resolve();
+            },
+            undefined,
+            (err) => {
+              console.error(`Failed to load wall print ${targetUrl}:`, err);
+              resolve();
+            },
+          );
+        }),
       );
     }
 
@@ -1184,10 +1228,27 @@ export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigCo
 
   onAssetLoaded?.();
 
+  const readyPromise = Promise.allSettled(artworkReadyPromises).then(() => {
+    if (!disposed) {
+      onAssetLoaded?.();
+    }
+  });
+
   return {
     group,
+    waitReady() {
+      return Promise.race([
+        readyPromise,
+        new Promise<void>((resolve) => window.setTimeout(resolve, 4500)),
+      ]);
+    },
     dispose() {
       disposed = true;
+      if (pendingTaskTimerId !== 0) {
+        window.clearTimeout(pendingTaskTimerId);
+        pendingTaskTimerId = 0;
+      }
+      pendingFrameTasks.length = 0;
       for (let i = 0; i < addedEntries.length; i++) {
         const idx = meshEntries.indexOf(addedEntries[i]);
         if (idx >= 0) meshEntries.splice(idx, 1);

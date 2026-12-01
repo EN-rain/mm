@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { CONTACT_INFO } from '../config/contacts';
+import { tryRecoverFromChunkMismatch } from '../utils/chunkRecovery';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -25,6 +26,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('Portfolio ErrorBoundary caught an error:', error, info.componentStack);
+    tryRecoverFromChunkMismatch(error);
   }
 
   handleReload = () => {

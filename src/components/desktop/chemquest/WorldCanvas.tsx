@@ -1259,7 +1259,7 @@ export function WorldCanvas({
               onPointerCancel={handleJoyUp}
               onClick={(e) => e.stopPropagation()}
               title="Drag Virtual Joystick to move"
-              className="absolute bottom-4 left-5 z-20 flex h-24 w-24 cursor-grab touch-none items-center justify-center rounded-full border-2 border-white/35 bg-black/45 shadow-lg backdrop-blur-xs select-none active:cursor-grabbing"
+              className="absolute bottom-4 left-5 z-20 flex h-24 w-24 cursor-grab touch-none items-center justify-center rounded-full border-2 border-white/35 bg-black/65 shadow-lg select-none active:cursor-grabbing"
             >
               <div
                 style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }}

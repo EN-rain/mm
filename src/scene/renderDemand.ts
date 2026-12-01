@@ -12,6 +12,7 @@ export interface RenderDemandInput {
   isMonitorBooting?: boolean;
   isParallaxSettled?: boolean;
   idleSettledFrames?: number;
+  isIntroRevealing?: boolean;
 }
 
 export interface RenderDemandDecision {
@@ -24,10 +25,27 @@ export interface RenderDemandDecision {
 
 /**
  * Determines whether the full multi-pass WebGL 3D scene needs to be rendered on the current frame,
- * pausing invisible off-screen GPU work (fullscreen overlays, settled static About diary) and pacing
- * CPU-only software WebGL without reducing visual quality on any rendered frame.
+ * pausing invisible off-screen GPU work (fullscreen overlays, settled static About diary, active intro reveal)
+ * and pacing CPU-only software WebGL without reducing visual quality on any rendered frame.
  */
 export function computeSceneRenderPlan(input: RenderDemandInput): RenderDemandDecision {
+  // While the 1.85s WebGL2 intro reveal parts the sakura curtains and zooms the frozen first frame,
+  // skip redundant 8-pass 3D re-renders so the reveal shader gets 100% of GPU and compositor headroom.
+  if (
+    input.isIntroRevealing &&
+    !input.isCameraFlying &&
+    !input.isPhoneActive &&
+    !input.isExploreActive &&
+    !input.isBookAnimating
+  ) {
+    return {
+      shouldRender3D: false,
+      nextWorksSettledFrames: input.worksSettledFrames,
+      nextIdleSettledFrames: input.idleSettledFrames ?? 0,
+      softwarePaceMs: 32,
+    };
+  }
+
   // Fullscreen opaque overlay (e.g. mobile project page / playable game) completely covers the 3D canvas
   if (input.isOccluded) {
     return {
@@ -69,7 +87,6 @@ export function computeSceneRenderPlan(input: RenderDemandInput): RenderDemandDe
     input.isPhoneActive ||
     input.isExploreActive ||
     input.isBookAnimating ||
-    Boolean(input.isMonitorBooting) ||
     input.sceneDirty ||
     input.isParallaxSettled === false;
 
@@ -94,8 +111,8 @@ export function computeSceneRenderPlan(input: RenderDemandInput): RenderDemandDe
     };
   }
 
-  // On CPU-only software WebGL (SwiftShader/llvmpipe), stay at full speed during all active motion
-  // and pace ambient dust/steam gently when completely idle in default view.
+  // On CPU-only software WebGL (SwiftShader/llvmpipe), stay at full speed during all active motion,
+  // render 1 clean settled frame once parallax/camera stops, and sleep on demand until the next interaction.
   if (input.isSoftwareGl) {
     if (isInteractive) {
       return {
@@ -107,12 +124,19 @@ export function computeSceneRenderPlan(input: RenderDemandInput): RenderDemandDe
     }
 
     const prevIdle = input.idleSettledFrames ?? 0;
-    // Settled default overview on CPU-only: keep subtle ambient dust/steam alive at ~5.5 FPS
+    if (prevIdle < 1) {
+      return {
+        shouldRender3D: true,
+        nextWorksSettledFrames: 0,
+        nextIdleSettledFrames: 1,
+        softwarePaceMs: 120,
+      };
+    }
     return {
-      shouldRender3D: true,
+      shouldRender3D: false,
       nextWorksSettledFrames: 0,
-      nextIdleSettledFrames: prevIdle + 1,
-      softwarePaceMs: 180,
+      nextIdleSettledFrames: prevIdle,
+      softwarePaceMs: 200,
     };
   }
 

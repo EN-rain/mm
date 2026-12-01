@@ -1779,7 +1779,7 @@ export function TypeDuelApp() {
       {paused && !showLoadout && !showTutorial && (
         <div
           onClick={() => setPaused(false)}
-          className="absolute inset-0 z-30 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+          className="absolute inset-0 z-30 flex items-center justify-center bg-black/78 p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1833,7 +1833,7 @@ export function TypeDuelApp() {
       {showTutorial && (
         <div
           onClick={() => setShowTutorial(false)}
-          className="absolute inset-0 z-40 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs"
+          className="absolute inset-0 z-40 flex items-center justify-center bg-black/88 p-3"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -2180,7 +2180,7 @@ export function TypeDuelApp() {
 
       {/* CUSTOM ROOM / LOADOUT MODAL (Exact custom_room.tscn & custom_room.gd: Character + 2 Skills + 1 Passive + AI Personality) */}
       {showLoadout && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs">
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/88 p-3">
           <div className="flex max-h-[96%] w-full max-w-[650px] flex-col justify-between overflow-y-auto rounded-lg border-2 border-[#6b533b] bg-[#12131c]/98 p-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-white/10 pb-2">
               <div>
@@ -2376,7 +2376,7 @@ export function TypeDuelApp() {
 
       {/* Victory / Defeat Modal */}
       {phase === 'GAME_OVER' && !showLoadout && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/82 p-4">
           <div className="w-full max-w-sm rounded-lg border border-white/20 bg-[#12131c]/95 p-5 text-center shadow-2xl">
             <h2
               className={`text-3xl font-bold tracking-wider ${

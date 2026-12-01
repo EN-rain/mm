@@ -251,7 +251,7 @@ export function DesktopMusicWidget() {
         <div
           role="listbox"
           aria-label="Piano playlist"
-          className="desktop-scrollbar absolute bottom-[calc(100%+8px)] left-0 max-h-[208px] w-full overflow-y-auto rounded-xl border border-white/12 bg-[#141821]/96 p-1.5 shadow-[0_16px_36px_rgba(0,0,0,0.6)] backdrop-blur-md"
+          className="desktop-scrollbar absolute bottom-[calc(100%+8px)] left-0 max-h-[208px] w-full overflow-y-auto rounded-xl border border-white/12 bg-[#141821]/[0.98] p-1.5 shadow-[0_16px_36px_rgba(0,0,0,0.6)]"
         >
           {BGM_PLAYLIST.map((item, idx) => {
             const isCurrent = idx === snap.trackIndex;

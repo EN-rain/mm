@@ -1519,7 +1519,7 @@ export function ChemQuestApp() {
               </div>
 
               {glossarySuggestions.length > 0 && (
-                <div className="mt-1 max-h-48 overflow-y-auto rounded bg-black/75 p-1.5 shadow-2xl backdrop-blur-xs">
+                <div className="mt-1 max-h-48 overflow-y-auto rounded bg-black/88 p-1.5 shadow-2xl">
                   {glossarySuggestions.map((item, idx) =>
                     item.kind === 'compound' ? (
                       <button

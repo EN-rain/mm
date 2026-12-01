@@ -1,4 +1,9 @@
 import { acquireWebGLContext } from './webglBackend';
+import {
+  createPetalUniformBuffers,
+  packActiveSakuraPetals,
+  TOTAL_SAKURA_PETALS,
+} from './introRevealPetals';
 
 const VERTEX_SHADER = `#version 300 es
 in vec2 aPosition;
@@ -26,21 +31,20 @@ precision highp float;
 
 uniform float uProgress;
 uniform float uAspect;
+uniform float uInvHeight;
 uniform float uTime;
 uniform vec2 uMouse;
+uniform ivec3 uTierEnds;
+uniform vec4 uP0[${TOTAL_SAKURA_PETALS}];
+uniform vec4 uP1[${TOTAL_SAKURA_PETALS}];
+uniform vec4 uP2[${TOTAL_SAKURA_PETALS}];
+uniform vec4 uP3[${TOTAL_SAKURA_PETALS}];
 
 in vec2 vUv;
 out vec4 outColor;
 
 const float PI = 3.14159265359;
 const float TAU = 6.28318530718;
-
-float hash11(float n) {
-  n = fract(n * 0.1031);
-  n *= n + 33.33;
-  n *= n + n;
-  return fract(n);
-}
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -69,12 +73,6 @@ float fbm(vec2 p) {
     a *= 0.50;
   }
   return v;
-}
-
-mat2 rot2(float a) {
-  float c = cos(a);
-  float s = sin(a);
-  return mat2(c, -s, s, c);
 }
 
 vec4 premult(vec3 rgb, float a) {
@@ -133,118 +131,26 @@ float kirakiraGlints(vec2 coord, float scale, float time) {
   return clamp(star * pulse, 0.0, 1.0);
 }
 
-// Evaluate one individual free-flying 3D tumbling sakura petal
-vec4 evalSakuraPetal(
-  int idx,
-  int tier,
+// Shade one pre-transformed active 3D sakura petal inside its tight bounding circle
+vec4 evalPackedSakuraPetal(
   vec2 p,
-  float rawP,
-  float time,
-  float maxAlong,
-  float maxPerp,
-  vec2 windDir,
-  vec2 perpDir,
-  float mouseSway,
-  vec3 sun3D,
-  float pxSize
+  vec4 p0,
+  vec4 p1,
+  vec4 p2,
+  vec4 p3,
+  float outlineWidth,
+  float outlineStrength
 ) {
-  float fi = float(idx) + 1.0;
-  float h0 = hash11(fi * 1.37 + 0.19);
-  float h1 = hash11(fi * 2.91 + 1.73);
-  float h2 = hash11(fi * 4.53 + 3.11);
-  float h3 = hash11(fi * 6.17 + 5.29);
-  float h4 = hash11(fi * 8.41 + 7.63);
-  float h5 = hash11(fi * 11.13 + 9.47);
+  vec2 d = p - p0.xy;
+  if (dot(d, d) > p0.z) return vec4(0.0);
 
-  // Staggered timing: petals sweep cleanly across and finish before rawP = 0.96
-  float pStart;
-  float pDur;
-  float size;
-  float dofSoft;
-  if (tier == 0) {
-    // Far/trailing flurry emerging behind the parting gust
-    pStart = 0.05 + h0 * 0.30;
-    pDur = 0.54 + h1 * 0.08;
-    size = mix(0.032, 0.056, h2);
-    dofSoft = 1.25;
-  } else if (tier == 1) {
-    // Hero midground 3D tumbling sakura petals
-    pStart = 0.03 + h0 * 0.33;
-    pDur = 0.50 + h1 * 0.10;
-    size = mix(0.062, 0.118, h2);
-    dofSoft = 1.15;
-  } else {
-    // Dramatic huge foreground close-up bokeh petals whooshing past the camera
-    pStart = 0.11 + h0 * 0.34;
-    pDur = 0.42 + h1 * 0.09;
-    size = mix(0.150, 0.245, h2);
-    dofSoft = 3.6;
-  }
-
-  float pt = (rawP - pStart) / pDur;
-  if (pt <= 0.001 || pt >= 0.999) return vec4(0.0);
-
-  // Smooth aerodynamic breeze acceleration curve
-  float travel = pt * pt * (2.4 - 1.4 * pt);
-  travel = mix(pt, travel, 0.42);
-
-  // Sweep from lower-left off-screen across to upper-right off-screen along windDir
-  float margin = size * 1.55;
-  float alongPos = mix(-maxAlong - margin, maxAlong + margin, travel);
-
-  // Distribute lanes organically across the wind channel with S-curve aerodynamic lift
-  float lane = (h3 * 2.0 - 1.0) * maxPerp * (tier == 2 ? 0.86 : 0.96);
-  float flutterFreq = 4.5 + h4 * 4.0;
-  float sway =
-    0.13 * sin(alongPos * 2.2 - rawP * 2.8) +
-    0.085 * sin(pt * flutterFreq + h5 * TAU) +
-    mouseSway * (tier == 2 ? 1.5 : 0.9);
-
-  vec2 center = windDir * alongPos + perpDir * (lane + sway);
-
-  // Fast tight bounding-circle early-out (keeps 48 petals locked at 120+ FPS)
-  vec2 d = p - center;
-  float boundR = size * 0.70;
-  if (dot(d, d) > boundR * boundR) return vec4(0.0);
-
-  // True 3D tumbling Euler angles (yaw spin + pitch flip + roll twist)
-  float spinDir = h0 > 0.5 ? 1.0 : -1.0;
-  float rotZ = h1 * TAU + pt * (2.8 + h4 * 3.6) * spinDir + time * 0.45 * spinDir;
-  float tiltX = h2 * TAU + pt * (4.4 + h5 * 4.8);
-  float tiltY = h3 * TAU + pt * (3.2 + h0 * 4.2);
-
-  float cX = cos(tiltX);
-  float sX = sin(tiltX);
-  float cY = cos(tiltY);
-  float sY = sin(tiltY);
-
-  // Smooth non-zero minimum foreshortening represents natural 3D petal cupping (zero thin-edge artifacts)
-  float scX = (cX >= 0.0 ? 1.0 : -1.0) * max(abs(cX), 0.19);
-  float scY = (cY >= 0.0 ? 1.0 : -1.0) * max(abs(cY), 0.19);
-
-  vec2 dr = rot2(-rotZ) * d / size;
-  vec2 q = vec2(dr.x / scX, dr.y / scY);
-
-  // Subtle organic 3D parabolic cup curvature along the petal width
-  q.y += 0.15 * sY * (q.x * q.x - 0.14);
+  vec2 q = vec2(dot(d, p1.xy), dot(d, p1.zw));
+  q.y += p2.x * (q.x * q.x - 0.14);
 
   float sd = sakuraSDF(q);
-
-  // Analytical screen-space anti-aliasing (zero fwidth-inside-loop artifacts!)
-  float foreshorten = max(min(abs(scX), abs(scY)), 0.19);
-  float aa = max((pxSize * dofSoft) / max(size * foreshorten, 0.014), 0.010);
-
+  float aa = p2.y;
   float fillMask = 1.0 - smoothstep(-aa, aa, sd);
   if (fillMask <= 0.002) return vec4(0.0);
-
-  // True 3D surface normal & front/back facing check
-  float facing = cX * cY;
-  vec3 N = normalize(vec3(sY * 0.78, sX * 0.78, facing));
-  if (N.z < 0.0) N = -N;
-
-  float diff = clamp(dot(N, sun3D) * 0.58 + 0.48, 0.0, 1.0);
-  vec3 H = normalize(sun3D + vec3(0.0, 0.0, 1.0));
-  float spec = pow(max(dot(N, H), 0.0), 14.0);
 
   // Exact Mita's Bedroom & HUD sakura palette
   vec3 petalTipCream = vec3(1.000, 0.960, 0.968); // sunlit cream-blush tip
@@ -255,41 +161,31 @@ vec4 evalSakuraPetal(
   vec3 sunCream      = vec3(1.000, 0.945, 0.863); // #fff1dc afternoon sun
   vec3 inkPlum       = vec3(0.353, 0.204, 0.329); // #5a3454 anime cel-ink outline
 
-  // Natural botanical gradient from deep rose stem base to luminous cream-blush lobes
   float gradY = clamp((q.y + 0.52) / 1.02, 0.0, 1.0);
   vec3 frontCol = mix(
-    mix(petalBaseRose, petalDeepRose, h4 * 0.42),
+    mix(petalBaseRose, petalDeepRose, p3.x),
     petalMidBlush,
     smoothstep(0.04, 0.55, gradY)
   );
   frontCol = mix(frontCol, petalTipCream, smoothstep(0.50, 0.96, gradY) * 0.86);
 
-  // Delicate center crease vein shading
   float vein = exp(-abs(q.x) * 16.0) * (1.0 - smoothstep(0.0, 0.78, gradY));
   frontCol = mix(frontCol, petalBaseRose, vein * 0.22);
 
-  // Underside takes on a warm dusty-mauve anime cel tint when flipped in 3D
   vec3 backCol = mix(petalBaseRose * 0.92, underMauve, smoothstep(0.08, 0.82, gradY));
-  vec3 petalCol = facing >= 0.0 ? frontCol : backCol;
+  vec3 petalCol = p0.w >= 0.0 ? frontCol : backCol;
 
-  // Stepped cel-inspired afternoon sunlight + warm specular catchlight
-  float celLit = mix(diff, smoothstep(0.30, 0.78, diff), 0.55);
-  petalCol = mix(petalCol * vec3(0.88, 0.78, 0.84), petalCol * 1.06, celLit);
-  petalCol = mix(petalCol, sunCream, spec * 0.58);
+  // Precomputed stepped cel sunlight & warm specular catchlight
+  petalCol = mix(petalCol * vec3(0.88, 0.78, 0.84), petalCol * 1.06, p2.z);
+  petalCol = mix(petalCol, sunCream, p2.w);
 
-  // Crisp #5a3454 anime cel-ink contour (softer on huge shallow-DOF foreground lens petals)
-  float outlineWidth = tier == 2 ? 0.036 : 0.056;
+  // Crisp #5a3454 anime cel-ink contour
   float outlineBand =
     smoothstep(-outlineWidth - aa, -outlineWidth + aa, sd) *
     (1.0 - smoothstep(-aa, aa, sd));
-  float outlineStrength = tier == 2 ? 0.36 : (tier == 1 ? 0.72 : 0.58);
   petalCol = mix(petalCol, inkPlum, outlineBand * outlineStrength);
 
-  // Gentle fade on entry/exit + translucent delicacy on huge foreground bokeh petals
-  float lifeEnv = smoothstep(0.0, 0.09, pt) * (1.0 - smoothstep(0.88, 1.0, pt));
-  float baseAlpha = tier == 2 ? 0.84 : (tier == 1 ? 0.97 : 0.90);
-
-  return premult(petalCol, fillMask * lifeEnv * baseAlpha);
+  return premult(petalCol, fillMask * abs(p0.w));
 }
 
 void main() {
@@ -298,21 +194,7 @@ void main() {
 
   // Aspect-corrected centered coordinates
   vec2 p = (uv - 0.5) * vec2(uAspect, 1.0);
-  // Compute pixel scale OUTSIDE all loops and branches for crisp artifact-free AA
-  float pxSize = max(fwidth(p.y), 0.0009);
-
-  // Diagonal afternoon gust axis (lower-left -> upper-right)
-  vec2 windDir = normalize(vec2(0.84, 0.54));
-  vec2 perpDir = vec2(-windDir.y, windDir.x);
-
-  float sAlong = dot(p, windDir);
-  float sAcross = dot(p, perpDir);
-
-  float maxAlong = 0.5 * (uAspect * abs(windDir.x) + abs(windDir.y));
-  float maxPerp = 0.5 * (uAspect * abs(perpDir.x) + abs(perpDir.y));
-
-  float mouseSway = (clamp(uMouse.y, 0.0, 1.0) - 0.5) * 0.11;
-  float mouseSunX = (clamp(uMouse.x, 0.0, 1.0) - 0.5) * 0.18;
+  float pxSize = max(uInvHeight, 0.0009);
 
   // =========================================================================
   // EXACT 3D BEDROOM & HUD PALETTE
@@ -327,13 +209,29 @@ void main() {
   vec3 windowSunCream = vec3(1.000, 0.945, 0.863); // #fff1dc (windowSun spotlight)
   vec3 sunWhite       = vec3(1.000, 0.984, 0.955); // #fffbf4 (peak afternoon sunlight)
 
-  vec3 sun3D = normalize(vec3(-0.46 + mouseSunX, 0.62, 0.74));
-
   // Seamless sunlit pastel-blush rest canvas (zero seams at uProgress = 0!)
   float sunCorner = 1.0 - smoothstep(0.0, 1.38, length((uv - vec2(0.18, 0.84)) * vec2(uAspect * 0.70, 1.0)));
   float roomCorner = smoothstep(0.28, 1.38, length(uv - vec2(0.18, 0.84)));
   vec3 baseBackdrop = mix(roomBlushPink, hemiSkyCream, sunCorner * 0.56);
   baseBackdrop = mix(baseBackdrop, wallDustyRose, roomCorner * 0.13);
+
+  // Instant fast-path at rest (rawP == 0)
+  if (rawP <= 0.0001) {
+    outColor = vec4(baseBackdrop, 1.0);
+    return;
+  }
+
+  // Diagonal afternoon gust axis (lower-left -> upper-right)
+  vec2 windDir = normalize(vec2(0.84, 0.54));
+  vec2 perpDir = vec2(-windDir.y, windDir.x);
+
+  float sAlong = dot(p, windDir);
+  float sAcross = dot(p, perpDir);
+
+  float maxAlong = 0.5 * (uAspect * abs(windDir.x) + abs(windDir.y));
+  float maxPerp = 0.5 * (uAspect * abs(perpDir.x) + abs(perpDir.y));
+
+  float mouseSway = (clamp(uMouse.y, 0.0, 1.0) - 0.5) * 0.11;
 
   // =========================================================================
   // 1. SWEEPING S-CURVED ANIME WIND-PARTING CEL-SHADED CLOUD CURTAINS
@@ -349,69 +247,77 @@ void main() {
     0.05 * cos(sAlong * 4.5 + uTime * 1.05) +
     mouseSway;
 
-  // Sculpted anime-cloud billows rippling along the moving parting edge
-  float nBig = fbm(vec2(sAlong * 2.1 - rawP * 1.9, sAcross * 1.85 + 2.4));
-  float nFine = fbm(vec2(sAlong * 4.8 - rawP * 3.0 + nBig * 1.25, sAcross * 3.6 - 1.1));
-  float billowAmp = sin(openT * PI);
-  float edgeWarp = (nBig - 0.5) * 0.34 * billowAmp + (nFine - 0.5) * 0.13 * billowAmp;
-
   float halfGap = openEase * (maxPerp * 1.48 + 0.30);
-  float coverSD = abs(sAcross - spine) + edgeWarp - halfGap;
+  float baseDist = abs(sAcross - spine) - halfGap;
 
+  // Sculpted anime-cloud billows evaluated only inside the parting curtain band
   float edgeActive = smoothstep(0.0, 0.035, rawP) * smoothstep(0.0, 0.04, openT);
   float coverAA = pxSize * 1.45;
-  float rawCoverMask = smoothstep(-coverAA, coverAA, coverSD);
-  float coverMask = mix(1.0, rawCoverMask, smoothstep(0.0, 0.025, rawP));
+  float coverMask;
+  vec4 roomShadowLayer = vec4(0.0);
+  vec4 coverLayer = vec4(0.0);
 
-  // Elevation shadow cast by the billowing curtains directly onto the live 3D bedroom
-  float castShadow =
-    (1.0 - coverMask) *
-    exp(min(coverSD, 0.0) / 0.062) *
-    0.27 *
-    edgeActive *
-    (1.0 - smoothstep(0.68, 0.84, rawP));
-  vec4 roomShadowLayer = premult(shadowMauve, castShadow);
+  if (baseDist < -0.60) {
+    coverMask = 0.0;
+  } else if (baseDist > 0.62) {
+    coverMask = 1.0;
+    coverLayer = premult(baseBackdrop, 1.0);
+  } else {
+    float nBig = fbm(vec2(sAlong * 2.1 - rawP * 1.9, sAcross * 1.85 + 2.4));
+    float nFine = fbm(vec2(sAlong * 4.8 - rawP * 3.0 + nBig * 1.25, sAcross * 3.6 - 1.1));
+    float billowAmp = sin(openT * PI);
+    float edgeWarp = (nBig - 0.5) * 0.34 * billowAmp + (nFine - 0.5) * 0.13 * billowAmp;
+    float coverSD = baseDist + edgeWarp;
 
-  // Multi-tier anime cel-shaded styling along the billowing parting edge
-  vec3 coverRgb = baseBackdrop;
+    float rawCoverMask = smoothstep(-coverAA, coverAA, coverSD);
+    coverMask = mix(1.0, rawCoverMask, smoothstep(0.0, 0.025, rawP));
 
-  // Gentle internal cloud-fold cel bands rippling across the retreating billows
-  float foldField = nBig * 0.65 + nFine * 0.35;
-  float foldHi = smoothstep(0.56, 0.61, foldField) * edgeActive;
-  float foldLo = (1.0 - smoothstep(0.36, 0.42, foldField)) * edgeActive;
-  float nearRim = 1.0 - smoothstep(0.04, 0.36, max(coverSD, 0.0));
-  coverRgb = mix(coverRgb, hemiSkyCream, foldHi * nearRim * 0.55);
-  coverRgb = mix(coverRgb, wallDustyRose, foldLo * nearRim * 0.30);
+    // Elevation shadow cast by the billowing curtains directly onto the live 3D bedroom
+    float castShadow =
+      (1.0 - coverMask) *
+      exp(min(coverSD, 0.0) / 0.062) *
+      0.27 *
+      edgeActive *
+      (1.0 - smoothstep(0.68, 0.84, rawP));
+    roomShadowLayer = premult(shadowMauve, castShadow);
 
-  // Stepped sunlit blush-rose cel ribbon hugging the parting lip
-  float roseBand =
-    smoothstep(0.018 - coverAA, 0.018 + coverAA, coverSD) *
-    (1.0 - smoothstep(0.056 - coverAA, 0.056 + coverAA, coverSD)) *
-    edgeActive;
-  vec3 roseBandCol = mix(rosePlate, wallDustyRose, 0.35 + 0.35 * nFine);
-  coverRgb = mix(coverRgb, roseBandCol, roseBand * 0.72);
+    if (coverMask > 0.002) {
+      vec3 coverRgb = baseBackdrop;
 
-  // Whisper-thin secondary #5a3454 cel seam separating rose band from blush cloud
-  float innerInk =
-    (1.0 - smoothstep(0.0, coverAA * 1.7, abs(coverSD - 0.056))) *
-    edgeActive;
-  coverRgb = mix(coverRgb, animeInkPlum, innerInk * 0.48);
+      float foldField = nBig * 0.65 + nFine * 0.35;
+      float foldHi = smoothstep(0.56, 0.61, foldField) * edgeActive;
+      float foldLo = (1.0 - smoothstep(0.36, 0.42, foldField)) * edgeActive;
+      float nearRim = 1.0 - smoothstep(0.04, 0.36, max(coverSD, 0.0));
+      coverRgb = mix(coverRgb, hemiSkyCream, foldHi * nearRim * 0.55);
+      coverRgb = mix(coverRgb, wallDustyRose, foldLo * nearRim * 0.30);
 
-  // Luminous sunlit cream highlight rim right inside the outer anime ink outline
-  float sunRimBand =
-    smoothstep(0.0045 - coverAA, 0.0045 + coverAA, coverSD) *
-    (1.0 - smoothstep(0.020 - coverAA, 0.020 + coverAA, coverSD)) *
-    edgeActive;
-  coverRgb = mix(coverRgb, sunWhite, sunRimBand * 0.90);
+      float roseBand =
+        smoothstep(0.018 - coverAA, 0.018 + coverAA, coverSD) *
+        (1.0 - smoothstep(0.056 - coverAA, 0.056 + coverAA, coverSD)) *
+        edgeActive;
+      vec3 roseBandCol = mix(rosePlate, wallDustyRose, 0.35 + 0.35 * nFine);
+      coverRgb = mix(coverRgb, roseBandCol, roseBand * 0.72);
 
-  // Crisp #5a3454 dusty-plum anime cel-ink outer contour
-  float outerInk =
-    smoothstep(-coverAA, coverAA, coverSD) *
-    (1.0 - smoothstep(0.0052 - coverAA, 0.0052 + coverAA, coverSD)) *
-    edgeActive;
-  coverRgb = mix(coverRgb, animeInkPlum, outerInk * 0.84);
+      float innerInk =
+        (1.0 - smoothstep(0.0, coverAA * 1.7, abs(coverSD - 0.056))) *
+        edgeActive;
+      coverRgb = mix(coverRgb, animeInkPlum, innerInk * 0.48);
 
-  vec4 coverLayer = premult(coverRgb, coverMask);
+      float sunRimBand =
+        smoothstep(0.0045 - coverAA, 0.0045 + coverAA, coverSD) *
+        (1.0 - smoothstep(0.020 - coverAA, 0.020 + coverAA, coverSD)) *
+        edgeActive;
+      coverRgb = mix(coverRgb, sunWhite, sunRimBand * 0.90);
+
+      float outerInk =
+        smoothstep(-coverAA, coverAA, coverSD) *
+        (1.0 - smoothstep(0.0052 - coverAA, 0.0052 + coverAA, coverSD)) *
+        edgeActive;
+      coverRgb = mix(coverRgb, animeInkPlum, outerInk * 0.84);
+
+      coverLayer = premult(coverRgb, coverMask);
+    }
+  }
 
   // =========================================================================
   // 2. VOLUMETRIC AFTERNOON SUN-HAZE & KIRAKIRA GLINTS OVER REVEALED ROOM
@@ -421,20 +327,23 @@ void main() {
     smoothstep(0.04, 0.22, rawP) *
     (1.0 - smoothstep(0.68, 0.92, rawP));
 
-  float sunShaftCoord = dot(p, normalize(vec2(0.52, 0.85)));
-  float shaft1 = pow(0.5 + 0.5 * sin(sunShaftCoord * 12.0 - uTime * 0.55), 2.3);
-  float shaft2 = pow(0.5 + 0.5 * sin(sunShaftCoord * 21.0 + uTime * 0.35 + 1.4), 3.0);
-  float sunBeamAlpha = channelFade * (0.09 + 0.14 * shaft1 + 0.10 * shaft2) * (0.65 + 0.35 * sunCorner);
-  vec4 sunBeamLayer = premult(windowSunCream, clamp(sunBeamAlpha, 0.0, 0.34));
+  vec4 sunBeamLayer = vec4(0.0);
+  vec4 glintLayer = vec4(0.0);
+  if (channelFade > 0.002) {
+    float sunShaftCoord = dot(p, normalize(vec2(0.52, 0.85)));
+    float shaft1 = pow(0.5 + 0.5 * sin(sunShaftCoord * 12.0 - uTime * 0.55), 2.3);
+    float shaft2 = pow(0.5 + 0.5 * sin(sunShaftCoord * 21.0 + uTime * 0.35 + 1.4), 3.0);
+    float sunBeamAlpha = channelFade * (0.09 + 0.14 * shaft1 + 0.10 * shaft2) * (0.65 + 0.35 * sunCorner);
+    sunBeamLayer = premult(windowSunCream, clamp(sunBeamAlpha, 0.0, 0.34));
 
-  float glintAlpha = 0.0;
-  if (channelFade > 0.01) {
-    vec2 glintP = p - windDir * (uTime * 0.09);
-    float g1 = kirakiraGlints(glintP, 6.5, uTime);
-    float g2 = kirakiraGlints(glintP * 1.4 + vec2(3.7, 2.1), 10.5, uTime * 1.25) * 0.75;
-    glintAlpha = channelFade * clamp((g1 + g2) * 0.92, 0.0, 0.92);
+    if (channelFade > 0.01) {
+      vec2 glintP = p - windDir * (uTime * 0.09);
+      float g1 = kirakiraGlints(glintP, 6.5, uTime);
+      float g2 = kirakiraGlints(glintP * 1.4 + vec2(3.7, 2.1), 10.5, uTime * 1.25) * 0.75;
+      float glintAlpha = channelFade * clamp((g1 + g2) * 0.92, 0.0, 0.92);
+      glintLayer = premult(sunWhite, glintAlpha);
+    }
   }
-  vec4 glintLayer = premult(sunWhite, glintAlpha);
 
   // =========================================================================
   // 3. THREE SWEEPING LUMINOUS ANIME BREEZE-STREAMLINE RIBBONS
@@ -467,11 +376,9 @@ void main() {
       float glowMask = exp(-dist / max(halfW * 2.8, 0.008)) * taper * 0.34;
       float rAlpha = clamp(coreMask * 0.86 + glowMask, 0.0, 1.0) * taper * ribbonActive;
 
-      // Cream-sunlit core with subtle rose-berry rim tint on the secondary ribbon
       vec3 rRgb = r == 2
         ? mix(rosePlate, sunWhite, 0.58 * coreMask)
         : mix(windowSunCream, sunWhite, 0.70 * coreMask);
-      // Slight crisp plum edge on the main hero ribbon
       float rEdge = (1.0 - smoothstep(0.0, rAA * 1.3, abs(dist - halfW))) * coreMask;
       rRgb = mix(rRgb, crimsonBerry, rEdge * 0.28);
 
@@ -480,37 +387,34 @@ void main() {
   }
 
   // =========================================================================
-  // 4. 48 TRUE-3D TUMBLING SAKURA PETALS ACROSS 3 PARALLAX DEPTH TIERS
+  // 4. ACTIVE 3D TUMBLING SAKURA PETALS ACROSS 3 PARALLAX DEPTH TIERS
   // =========================================================================
   vec4 farPetals = vec4(0.0);
   vec4 midPetals = vec4(0.0);
   vec4 fgPetals = vec4(0.0);
 
-  if (rawP > 0.025 && rawP < 0.985) {
-    // Tier 0: 20 distant/trailing petals swirling inside the newly revealed breeze
+  if (uTierEnds.z > 0) {
     if (coverMask < 0.99) {
-      for (int i = 0; i < 20; i++) {
-        vec4 ptCol = evalSakuraPetal(
-          i, 0, p, rawP, uTime, maxAlong, maxPerp, windDir, perpDir, mouseSway, sun3D, pxSize
+      for (int i = 0; i < uTierEnds.x; i++) {
+        farPetals = over(
+          evalPackedSakuraPetal(p, uP0[i], uP1[i], uP2[i], uP3[i], 0.056, 0.58),
+          farPetals
         );
-        farPetals = over(ptCol, farPetals);
       }
     }
 
-    // Tier 1: 18 hero midground 3D tumbling sakura petals flying across cover & room
-    for (int i = 20; i < 38; i++) {
-      vec4 ptCol = evalSakuraPetal(
-        i, 1, p, rawP, uTime, maxAlong, maxPerp, windDir, perpDir, mouseSway, sun3D, pxSize
+    for (int i = uTierEnds.x; i < uTierEnds.y; i++) {
+      midPetals = over(
+        evalPackedSakuraPetal(p, uP0[i], uP1[i], uP2[i], uP3[i], 0.056, 0.72),
+        midPetals
       );
-      midPetals = over(ptCol, midPetals);
     }
 
-    // Tier 2: 10 dramatic huge close-up foreground bokeh petals whooshing past the lens
-    for (int i = 38; i < 48; i++) {
-      vec4 ptCol = evalSakuraPetal(
-        i, 2, p, rawP, uTime, maxAlong, maxPerp, windDir, perpDir, mouseSway, sun3D, pxSize
+    for (int i = uTierEnds.y; i < uTierEnds.z; i++) {
+      fgPetals = over(
+        evalPackedSakuraPetal(p, uP0[i], uP1[i], uP2[i], uP3[i], 0.036, 0.36),
+        fgPetals
       );
-      fgPetals = over(ptCol, fgPetals);
     }
   }
 
@@ -531,7 +435,9 @@ void main() {
 }`;
 
 export type IntroRevealRenderer = {
+  isSoftwareGl: boolean;
   draw: (progress: number, time: number) => void;
+  afterDraw: (cb: () => void) => void;
   resize: () => void;
   dispose: () => void;
 };
@@ -574,7 +480,7 @@ export function createIntroRevealRenderer(
     {
       alpha: true,
       premultipliedAlpha: true,
-      antialias: true,
+      antialias: false,
     },
     { requireWebGL2: true },
   );
@@ -612,49 +518,124 @@ export function createIntroRevealRenderer(
 
   const uProgress = requiredUniform(gl, program, 'uProgress');
   const uAspect = requiredUniform(gl, program, 'uAspect');
+  const uInvHeight = requiredUniform(gl, program, 'uInvHeight');
   const uTime = requiredUniform(gl, program, 'uTime');
   const uMouse = requiredUniform(gl, program, 'uMouse');
+  const uTierEnds = requiredUniform(gl, program, 'uTierEnds');
+  const uP0 = requiredUniform(gl, program, 'uP0[0]');
+  const uP1 = requiredUniform(gl, program, 'uP1[0]');
+  const uP2 = requiredUniform(gl, program, 'uP2[0]');
+  const uP3 = requiredUniform(gl, program, 'uP3[0]');
 
-  gl.uniform2f(uMouse, 0.5, 0.5);
-
+  const petalBuf = createPetalUniformBuffers();
   let disposed = false;
+  let viewportW = Math.max(window.innerWidth, 1);
+  let viewportH = Math.max(window.innerHeight, 1);
+  let currentAspect = viewportW / viewportH;
+  let mouseX = 0.5;
+  let mouseY = 0.5;
+
+  gl.uniform2f(uMouse, mouseX, mouseY);
+  gl.uniform3i(uTierEnds, 0, 0, 0);
+  gl.clearColor(0, 0, 0, 0);
 
   const handleMouseMove = (event: MouseEvent) => {
-    if (disposed || gl.isContextLost()) return;
-    const x = event.clientX / Math.max(window.innerWidth, 1);
-    const y = 1.0 - event.clientY / Math.max(window.innerHeight, 1);
-    gl.useProgram(program);
-    gl.uniform2f(uMouse, x, y);
+    if (disposed) return;
+    mouseX = event.clientX / Math.max(window.innerWidth, 1);
+    mouseY = 1.0 - event.clientY / Math.max(window.innerHeight, 1);
   };
   window.addEventListener('mousemove', handleMouseMove, { passive: true });
 
+  let pendingSyncTimer = 0;
+  let pendingSync: WebGLSync | null = null;
+
   const resize = () => {
     if (disposed || gl.isContextLost()) return;
-    const dpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = isSoftwareGl ? 0.5 : Math.min(window.devicePixelRatio || 1, 2);
     const cssWidth = canvas.clientWidth || window.innerWidth;
     const cssHeight = canvas.clientHeight || window.innerHeight;
     const width = Math.max(1, Math.round(cssWidth * dpr));
     const height = Math.max(1, Math.round(cssHeight * dpr));
+    viewportW = width;
+    viewportH = height;
+    currentAspect = width / Math.max(height, 1);
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
     }
     gl.viewport(0, 0, width, height);
     gl.useProgram(program);
-    gl.uniform1f(uAspect, width / Math.max(height, 1));
+    gl.uniform1f(uAspect, currentAspect);
+    gl.uniform1f(uInvHeight, 1 / Math.max(height, 1));
+  };
+
+  const afterDraw = (cb: () => void) => {
+    if (disposed || gl.isContextLost()) return;
+    if (!isSoftwareGl || typeof gl.fenceSync !== 'function') {
+      cb();
+      return;
+    }
+    if (pendingSyncTimer) {
+      window.clearTimeout(pendingSyncTimer);
+      pendingSyncTimer = 0;
+    }
+    if (pendingSync) {
+      gl.deleteSync(pendingSync);
+      pendingSync = null;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    pendingSync = sync;
+    gl.flush();
+    const poll = () => {
+      pendingSyncTimer = 0;
+      if (disposed || gl.isContextLost()) {
+        if (pendingSync) {
+          gl.deleteSync(pendingSync);
+          pendingSync = null;
+        }
+        return;
+      }
+      const status = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+      if (status === gl.UNSIGNALED) {
+        pendingSyncTimer = window.setTimeout(poll, 4);
+      } else {
+        if (pendingSync) {
+          gl.deleteSync(pendingSync);
+          pendingSync = null;
+        }
+        cb();
+      }
+    };
+    pendingSyncTimer = window.setTimeout(poll, 4);
   };
 
   const draw = (progress: number, time: number) => {
     if (disposed || gl.isContextLost()) return;
-    resize();
-    gl.clearColor(0, 0, 0, 0);
+    packActiveSakuraPetals(
+      petalBuf,
+      progress,
+      time,
+      currentAspect,
+      viewportH,
+      mouseX,
+      mouseY,
+    );
+
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(program);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.enableVertexAttribArray(position);
-    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
     gl.uniform1f(uProgress, progress);
     gl.uniform1f(uTime, time);
+    gl.uniform2f(uMouse, mouseX, mouseY);
+    gl.uniform3i(uTierEnds, petalBuf.farEnd, petalBuf.midEnd, petalBuf.fgEnd);
+
+    if (petalBuf.fgEnd > 0) {
+      const floatCount = petalBuf.fgEnd * 4;
+      gl.uniform4fv(uP0, petalBuf.p0, 0, floatCount);
+      gl.uniform4fv(uP1, petalBuf.p1, 0, floatCount);
+      gl.uniform4fv(uP2, petalBuf.p2, 0, floatCount);
+      gl.uniform4fv(uP3, petalBuf.p3, 0, floatCount);
+    }
+
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
 
@@ -662,6 +643,14 @@ export function createIntroRevealRenderer(
     if (disposed) return;
     disposed = true;
     try {
+      if (pendingSyncTimer) {
+        window.clearTimeout(pendingSyncTimer);
+        pendingSyncTimer = 0;
+      }
+      if (pendingSync && !gl.isContextLost()) {
+        gl.deleteSync(pendingSync);
+      }
+      pendingSync = null;
       window.removeEventListener('mousemove', handleMouseMove);
       if (gl.isContextLost()) return;
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
@@ -685,6 +674,7 @@ export function createIntroRevealRenderer(
     }
   };
 
+  resize();
   draw(0, 0);
-  return { draw, resize, dispose };
+  return { isSoftwareGl, draw, afterDraw, resize, dispose };
 }

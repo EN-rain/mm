@@ -63,7 +63,7 @@ export const PerfHud = memo(function PerfHud({ subscribe, visible }: PerfHudProp
               <span className="text-[9.5px] font-bold tracking-wider text-[#8a5d6e] uppercase sm:text-[10px]">
                 FPS
               </span>
-              <span className="min-w-[2ch] text-right tabular-nums">{metrics.fps}</span>
+              <span className="min-w-[3ch] text-right tabular-nums">{metrics.fps}</span>
             </div>
 
             <span aria-hidden="true" className="h-3 w-px bg-[#5c283b]/20" />

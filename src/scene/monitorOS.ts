@@ -33,7 +33,7 @@ export interface MonitorOSController {
     overlayOccluded?: boolean,
     isCameraFlying?: boolean,
     isMirrorPotentiallyVisible?: boolean,
-  ) => void;
+  ) => boolean;
   powerOn: () => void;
   getPowerState: () => MonitorPowerState;
   setActiveApp: (appId: DesktopAppId | null) => void;
@@ -57,6 +57,7 @@ interface MonitorOSOptions {
   normalMatFront?: THREE.Material;
   meshEntries?: MeshNormalEntry[];
   shouldPauseWarmup?: () => boolean;
+  getViewportSize?: () => { left?: number; top?: number; width: number; height: number };
   onOpenApp?: (appId: DesktopAppId) => void;
   onPowerChange?: (state: MonitorPowerState, bootStartedAtMs: number | null) => void;
 }
@@ -132,6 +133,7 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     normalMatFront,
     meshEntries,
     shouldPauseWarmup,
+    getViewportSize,
     onOpenApp,
     onPowerChange,
   } = opts;
@@ -192,6 +194,9 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
   const FULL_MONITOR_LIGHT = 0.045 * Math.PI;
   const monitorLight = new THREE.PointLight(linearHex(0xfff1e2), 0, 1.2, 1.0);
   monitorLight.position.copy(scrCenter).addScaledVector(scrNormal, 0.12);
+  monitorLight.visible = false;
+  monitorLight.updateMatrix();
+  monitorLight.matrixAutoUpdate = false;
   roomRoot.add(monitorLight);
 
   // 2x Retina backing store for 1024x620 virtual resolution (matches scrW/scrH = 1.649 aspect ratio 1:1)
@@ -359,11 +364,17 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     };
     wallpaperImg.src = DESKTOP_WALLPAPER_URL;
   } else {
-    wallpaperWarmTimerId = window.setTimeout(() => {
-      if (!monitorDisposed && !shouldPauseWarmup?.()) {
+    const scheduleWallpaperWarm = (delayMs: number) => {
+      wallpaperWarmTimerId = window.setTimeout(() => {
+        if (monitorDisposed) return;
+        if (shouldPauseWarmup?.()) {
+          scheduleWallpaperWarm(240);
+          return;
+        }
         ensureWallpaperCache();
-      }
-    }, 350);
+      }, delayMs);
+    };
+    scheduleWallpaperWarm(450);
   }
 
   function drawDesktopWallpaper(targetCtx: CanvasRenderingContext2D) {
@@ -972,10 +983,10 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     lastDrawnIsFullDesktop = true;
   }
 
-  function drawMonitorOS(force = false) {
+  function drawMonitorOS(force = false): boolean {
     if (powerState !== 'off' && !force && !isMonitorPotentiallyVisible()) {
       pendingTexRedraw = true;
-      return;
+      return false;
     }
     pendingTexRedraw = false;
 
@@ -987,7 +998,7 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       drawOffScreen();
       mctx.restore();
       monTex.needsUpdate = true;
-      return;
+      return true;
     }
 
     if (powerState === 'booting' && bootStartedAtMs !== null) {
@@ -997,7 +1008,7 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
         drawBootScreen(p);
         mctx.restore();
         monTex.needsUpdate = true;
-        return;
+        return true;
       }
       // Crossfade final 14% directly into cached desktop so handoff to DesktopMonitorOverlay is seamless
       drawDesktopLayer(false);
@@ -1011,12 +1022,13 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       }
       mctx.restore();
       monTex.needsUpdate = true;
-      return;
+      return true;
     }
 
     drawDesktopLayer(true);
     mctx.restore();
     monTex.needsUpdate = true;
+    return true;
   }
 
   let iconsRequested = false;
@@ -1048,8 +1060,20 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       desktopBaseDirty = true;
       desktopDynamicDirty = true;
       if (pendingCount <= 0) {
-        if (!monitorDisposed && powerState === 'off' && !shouldPauseWarmup?.()) {
-          rebuildDesktopBaseCache();
+        if (!monitorDisposed && powerState === 'off') {
+          const scheduleIdleCacheRebuild = () => {
+            if (monitorDisposed || powerState !== 'off') return;
+            if (shouldPauseWarmup?.()) {
+              desktopCacheWarmTimerId = window.setTimeout(scheduleIdleCacheRebuild, 220);
+              return;
+            }
+            desktopCacheWarmTimerId = window.setTimeout(() => {
+              if (!monitorDisposed && powerState === 'off' && !shouldPauseWarmup?.()) {
+                rebuildDesktopBaseCache();
+              }
+            }, 0);
+          };
+          scheduleIdleCacheRebuild();
         } else {
           scheduleIconLoadRedraw();
         }
@@ -1071,18 +1095,18 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     }
   }
 
-  // Pre-warm desktop icons and cached desktop canvas in idle background so clicking Works is instant
+  // Pre-warm desktop icons and cached desktop canvas in post-reveal idle background
   const scheduleIconsPrewarm = (delayMs: number) => {
     iconIdleTimerId = window.setTimeout(() => {
       if (monitorDisposed) return;
       if (shouldPauseWarmup?.()) {
-        scheduleIconsPrewarm(220);
+        scheduleIconsPrewarm(240);
         return;
       }
       ensureDesktopIconsLoaded();
     }, delayMs);
   };
-  scheduleIconsPrewarm(650);
+  scheduleIconsPrewarm(500);
 
   let lastMusicCanvasKey = '';
   const unsubscribeMusic = bedroomAudio.subscribeMusic(() => {
@@ -1104,11 +1128,21 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
   const pointer = new THREE.Vector2();
 
   function raycastScreenUV(clientX: number, clientY: number): THREE.Vector2 | null {
-    const rect = domElement.getBoundingClientRect();
-    const w = rect.width || domElement.clientWidth || window.innerWidth || 1;
-    const h = rect.height || domElement.clientHeight || window.innerHeight || 1;
-    pointer.x = ((clientX - rect.left) / w) * 2 - 1;
-    pointer.y = -((clientY - rect.top) / h) * 2 + 1;
+    if (getViewportSize) {
+      const vp = getViewportSize();
+      const left = vp.left ?? 0;
+      const top = vp.top ?? 0;
+      const w = vp.width || 1;
+      const h = vp.height || 1;
+      pointer.x = ((clientX - left) / w) * 2 - 1;
+      pointer.y = -((clientY - top) / h) * 2 + 1;
+    } else {
+      const rect = domElement.getBoundingClientRect();
+      const w = rect.width || domElement.clientWidth || window.innerWidth || 1;
+      const h = rect.height || domElement.clientHeight || window.innerHeight || 1;
+      pointer.x = ((clientX - rect.left) / w) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / h) * 2 + 1;
+    }
     raycaster.setFromCamera(pointer, camera);
     const hits = raycaster.intersectObject(monMesh, false);
     if (hits.length === 0 || !hits[0].uv) return null;
@@ -1141,7 +1175,7 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       overlayOccluded = false,
       isCameraFlying = false,
       isMirrorPotentiallyVisible = false,
-    ) {
+    ): boolean {
       lastOverlayOccluded = overlayOccluded;
       lastMirrorVisible = isMirrorPotentiallyVisible;
 
@@ -1149,23 +1183,25 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
         const nowMs = performance.now();
         const elapsed = nowMs - bootStartedAtMs;
         const t = Math.min(1, Math.max(0, elapsed / MONITOR_BOOT_DURATION_MS));
+        monitorLight.visible = true;
         monitorLight.intensity = FULL_MONITOR_LIGHT * Math.min(1, t * 2.2);
         if (elapsed >= MONITOR_BOOT_DURATION_MS) {
           powerState = 'on';
           monitorLight.intensity = FULL_MONITOR_LIGHT;
           desktopDynamicDirty = true;
-          drawMonitorOS();
+          const redrew = drawMonitorOS();
           onPowerChange?.('on', bootStartedAtMs);
+          return redrew;
         } else if (!overlayOccluded) {
-          const bootIntervalMs = isCameraFlying ? 85 : 38;
+          const bootIntervalMs = isCameraFlying ? 110 : 65;
           if (nowMs - lastBootDrawMs >= bootIntervalMs) {
             lastBootDrawMs = nowMs;
-            drawMonitorOS();
+            return drawMonitorOS();
           }
         }
-        return;
+        return false;
       }
-      if (powerState !== 'on') return;
+      if (powerState !== 'on') return false;
 
       const wholeSec = Math.floor(nowSec);
       if (wholeSec !== lastClockCheckSec) {
@@ -1175,14 +1211,14 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
         if (key !== lastMinuteKey) {
           lastMinuteKey = key;
           desktopDynamicDirty = true;
-          drawMonitorOS();
-          return;
+          return drawMonitorOS();
         }
       }
 
       if (pendingTexRedraw && isMonitorPotentiallyVisible()) {
-        drawMonitorOS(true);
+        return drawMonitorOS(true);
       }
+      return false;
     },
     powerOn() {
       if (powerState !== 'off') {
@@ -1191,6 +1227,7 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       powerState = 'booting';
       bootStartedAtMs = performance.now();
       lastBootDrawMs = 0;
+      monitorLight.visible = true;
       monitorLight.intensity = FULL_MONITOR_LIGHT * 0.2;
       if (!iconsRequested) {
         ensureDesktopIconsLoaded();
@@ -1212,7 +1249,9 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
           minimized: appId ? false : desktopState.minimized,
         };
         desktopDynamicDirty = true;
-        drawMonitorOS();
+        if (powerState !== 'off') {
+          drawMonitorOS();
+        }
       }
     },
     syncDesktopState(nextState: DesktopSyncedState): boolean {

@@ -6,9 +6,10 @@ interface LoaderOverlayProps {
   progress: number;
   status: string;
   hidden: boolean;
+  onRevealComplete?: () => void;
 }
 
-export function LoaderOverlay({ progress, hidden }: LoaderOverlayProps) {
+export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOverlayProps) {
   const clamped = Math.max(0, Math.min(100, Math.floor(progress)));
   const loadingRef = useRef<HTMLDivElement | null>(null);
   const loadingUiRef = useRef<HTMLDivElement | null>(null);
@@ -17,6 +18,8 @@ export function LoaderOverlay({ progress, hidden }: LoaderOverlayProps) {
   const revealProgressRef = useRef(0);
   const revealTimeRef = useRef(0);
   const hasStartedRevealRef = useRef(false);
+  const onRevealCompleteRef = useRef(onRevealComplete);
+  onRevealCompleteRef.current = onRevealComplete;
 
   const [shouldWarmReveal, setShouldWarmReveal] = useState(false);
   const [rendererReady, setRendererReady] = useState(false);
@@ -110,11 +113,14 @@ export function LoaderOverlay({ progress, hidden }: LoaderOverlayProps) {
     let cancelled = false;
     let completed = false;
     let holdTimer = 0;
+    let willChangeTimer = 0;
+    let teardownTimer = 0;
     let rafId = 0;
 
     if (homeEl) {
+      homeEl.style.willChange = 'transform';
       homeEl.style.transformOrigin = 'center center';
-      homeEl.style.transform = 'scale(1.06)';
+      homeEl.style.transform = 'scale3d(1.06, 1.06, 1)';
     }
 
     if (renderer) {
@@ -132,7 +138,7 @@ export function LoaderOverlay({ progress, hidden }: LoaderOverlayProps) {
         loadingUi.style.transition =
           'opacity 0.22s ease-out, transform 0.25s cubic-bezier(0.22, 1, 0.36, 1)';
         loadingUi.style.opacity = '0';
-        loadingUi.style.transform = 'scale(0.96)';
+        loadingUi.style.transform = 'scale3d(0.96, 0.96, 1)';
 
         let shaderTime = 0;
         const REVEAL_MS = 1850;
@@ -158,22 +164,41 @@ export function LoaderOverlay({ progress, hidden }: LoaderOverlayProps) {
           renderer.draw(t, shaderTime);
 
           if (homeEl) {
-            homeEl.style.transform = `scale(${1.06 - 0.06 * eased})`;
+            const s = 1.06 - 0.06 * eased;
+            homeEl.style.transform = `scale3d(${s}, ${s}, 1)`;
           }
 
           if (t < 1) {
-            rafId = window.requestAnimationFrame(frame);
+            if (renderer.isSoftwareGl) {
+              renderer.afterDraw(() => {
+                if (!cancelled) {
+                  rafId = window.requestAnimationFrame(frame);
+                }
+              });
+            } else {
+              rafId = window.requestAnimationFrame(frame);
+            }
           } else {
             completed = true;
-            renderer.draw(1, shaderTime);
             loadingEl.style.display = 'none';
             if (homeEl) {
               homeEl.style.transform = '';
               homeEl.style.transformOrigin = '';
             }
-            rendererRef.current?.dispose();
-            rendererRef.current = null;
-            setUnmounted(true);
+            onRevealCompleteRef.current?.();
+            willChangeTimer = window.setTimeout(() => {
+              if (!cancelled && homeEl) {
+                homeEl.style.willChange = '';
+              }
+            }, 120);
+            // Allow the final transparent draw command to retire before deleting GL objects & unmounting
+            const finishTeardown = () => {
+              if (cancelled) return;
+              rendererRef.current?.dispose();
+              rendererRef.current = null;
+              setUnmounted(true);
+            };
+            teardownTimer = window.setTimeout(finishTeardown, 220);
           }
         };
 
@@ -187,11 +212,13 @@ export function LoaderOverlay({ progress, hidden }: LoaderOverlayProps) {
       if (homeEl) {
         homeEl.style.transform = '';
         homeEl.style.transformOrigin = '';
+        homeEl.style.willChange = '';
       }
       holdTimer = window.setTimeout(() => {
         if (!cancelled) {
           completed = true;
           loadingEl.style.display = 'none';
+          onRevealCompleteRef.current?.();
           setUnmounted(true);
         }
       }, 700);
@@ -200,6 +227,8 @@ export function LoaderOverlay({ progress, hidden }: LoaderOverlayProps) {
     return () => {
       cancelled = true;
       window.clearTimeout(holdTimer);
+      window.clearTimeout(willChangeTimer);
+      window.clearTimeout(teardownTimer);
       window.cancelAnimationFrame(rafId);
       if (!completed) {
         hasStartedRevealRef.current = false;
@@ -207,6 +236,7 @@ export function LoaderOverlay({ progress, hidden }: LoaderOverlayProps) {
       if (homeEl) {
         homeEl.style.transform = '';
         homeEl.style.transformOrigin = '';
+        homeEl.style.willChange = '';
       }
     };
   }, [hidden, rendererReady, rendererFailed, unmounted]);

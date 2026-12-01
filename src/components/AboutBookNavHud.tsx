@@ -1,4 +1,4 @@
-import { memo, useEffect, type SyntheticEvent } from 'react';
+import { memo, useEffect, useRef, type SyntheticEvent } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 interface AboutBookNavHudProps {
@@ -15,7 +15,14 @@ export const AboutBookNavHud = memo(function AboutBookNavHud({
   onTurnPage,
 }: AboutBookNavHudProps) {
   const safeTotal = Math.max(1, totalPages);
-  const safePage = Math.max(1, Math.min(safeTotal, page));
+  const lastShownPageRef = useRef(1);
+  if (page >= 1) {
+    lastShownPageRef.current = Math.min(safeTotal, page);
+  }
+  const safePage = Math.max(
+    1,
+    Math.min(safeTotal, page >= 1 ? page : lastShownPageRef.current),
+  );
   const canPrev = safePage > 1;
   const canNext = safePage < safeTotal;
 
@@ -37,8 +44,6 @@ export const AboutBookNavHud = memo(function AboutBookNavHud({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [visible, canPrev, canNext, onTurnPage]);
 
-  if (!visible) return null;
-
   const stopProp = (e: SyntheticEvent) => {
     e.stopPropagation();
   };
@@ -46,12 +51,19 @@ export const AboutBookNavHud = memo(function AboutBookNavHud({
   return (
     <nav
       aria-label="Diary page navigation"
-      onPointerDown={stopProp}
-      onPointerUp={stopProp}
-      onWheel={stopProp}
-      className="pointer-events-auto fixed bottom-[calc(max(0.75rem,env(safe-area-inset-bottom))+2.75rem)] left-1/2 z-30 -translate-x-1/2 select-none sm:bottom-5 md:bottom-6"
+      aria-hidden={!visible}
+      onPointerDown={visible ? stopProp : undefined}
+      onPointerUp={visible ? stopProp : undefined}
+      onWheel={visible ? stopProp : undefined}
+      className={`fixed bottom-[calc(max(0.75rem,env(safe-area-inset-bottom))+2.75rem)] left-1/2 z-30 -translate-x-1/2 select-none sm:bottom-5 md:bottom-6 ${
+        visible ? 'pointer-events-auto' : 'pointer-events-none'
+      }`}
     >
-      <div className="relative">
+      <div
+        className={`about-book-nav-tray relative ${
+          visible ? 'about-book-nav-tray--visible' : ''
+        }`}
+      >
         {/* Warm Cel-Shaded Offset Drop Plate */}
         <span
           aria-hidden="true"
@@ -64,7 +76,8 @@ export const AboutBookNavHud = memo(function AboutBookNavHud({
           <div className="hud-bar-clip flex items-center gap-1 bg-[#faf5ed]/[0.97] p-1 text-[#4a1c2d] sm:gap-1.5">
             <button
               type="button"
-              disabled={!canPrev}
+              tabIndex={visible ? 0 : -1}
+              disabled={!visible || !canPrev}
               onClick={() => onTurnPage('prev')}
               aria-label="Previous diary page"
               className={`hud-bar-clip flex h-9 shrink-0 items-center gap-1 px-3 text-[12px] font-bold tracking-[0.02em] whitespace-nowrap transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8a2e46] sm:h-10 sm:px-4 sm:text-[13px] ${
@@ -80,7 +93,7 @@ export const AboutBookNavHud = memo(function AboutBookNavHud({
             <span aria-hidden="true" className="h-4 w-px bg-[#5c283b]/20" />
 
             <span
-              aria-live="polite"
+              aria-live={visible ? 'polite' : 'off'}
               aria-atomic="true"
               className="hud-font-mono px-2 text-[11px] font-bold tracking-[0.06em] whitespace-nowrap text-[#6b4858] tabular-nums sm:px-2.5 sm:text-[12px]"
             >
@@ -91,7 +104,8 @@ export const AboutBookNavHud = memo(function AboutBookNavHud({
 
             <button
               type="button"
-              disabled={!canNext}
+              tabIndex={visible ? 0 : -1}
+              disabled={!visible || !canNext}
               onClick={() => onTurnPage('next')}
               aria-label="Next diary page"
               className={`hud-bar-clip flex h-9 shrink-0 items-center gap-1 px-3 text-[12px] font-bold tracking-[0.02em] whitespace-nowrap transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#8a2e46] sm:h-10 sm:px-4 sm:text-[13px] ${

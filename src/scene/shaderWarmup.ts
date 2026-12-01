@@ -235,6 +235,103 @@ export async function warmUpObjectShadersAndTextures(
   }
 }
 
+export interface WarmUpObjectProgressiveOptions extends WarmUpObjectOptions {
+  enableLayers?: readonly number[];
+  yieldEveryPrograms?: number;
+}
+
+/**
+ * Incrementally uploads textures and compiles each unique shader program variant on a loaded
+ * multi-material / skinned rig (such as the Explore VRM avatar) 1 program at a time across yielded
+ * frames so neither idle browsing nor active camera navigation drops frames.
+ */
+export async function warmUpObjectProgressive(
+  renderer: THREE.WebGLRenderer,
+  root: THREE.Object3D,
+  camera: THREE.Camera,
+  scene: THREE.Scene,
+  opts: WarmUpObjectProgressiveOptions = {},
+): Promise<void> {
+  const {
+    isSoftwareGl = false,
+    isDisposed,
+    shouldPause,
+    enableLayers,
+    textureBatchSize = 3,
+    yieldEveryPrograms = 1,
+  } = opts;
+  if (isDisposed?.()) return;
+
+  await waitWhilePaused(shouldPause, isDisposed);
+  if (isDisposed?.()) return;
+
+  // 1. Pre-upload textures in tiny micro-batches (works on both GPU and software WebGL)
+  const textures = collectTexturesFromObject(root);
+  if (typeof renderer.initTexture === 'function' && textures.length > 0) {
+    for (let i = 0; i < textures.length; i++) {
+      if (isDisposed?.()) return;
+      await waitWhilePaused(shouldPause, isDisposed);
+      if (isDisposed?.()) return;
+      const tex = textures[i];
+      const img = tex.image as { width?: number; height?: number } | undefined;
+      if (img && ('width' in img ? (img.width ?? 0) > 0 : true)) {
+        try {
+          renderer.initTexture(tex);
+        } catch {
+          // Safe fallback to lazy upload on draw
+        }
+      }
+      if (textureBatchSize > 0 && (i + 1) % textureBatchSize === 0 && i + 1 < textures.length) {
+        await yieldToMain();
+      }
+    }
+  }
+
+  if (isDisposed?.() || isSoftwareGl) return;
+
+  // 2. Collect unique leaf renderable shader signatures (1 representative per unique program)
+  const repsBySignature = new Map<string, THREE.Object3D>();
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    if (!obj.visible) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const matKey = mats.map((m) => m?.uuid ?? 'none').join(',');
+    const isSkinned = (mesh as THREE.SkinnedMesh).isSkinnedMesh ? 1 : 0;
+    const hasMorphs = (mesh.morphTargetInfluences?.length ?? 0) > 0 ? 1 : 0;
+    const sig = `${matKey}|s:${isSkinned}|m:${hasMorphs}|r:${mesh.receiveShadow ? 1 : 0}`;
+    if (!repsBySignature.has(sig)) {
+      repsBySignature.set(sig, obj);
+    }
+  });
+
+  const reps = Array.from(repsBySignature.values());
+  const prevLayersMask = camera.layers.mask;
+  if (enableLayers && enableLayers.length > 0) {
+    for (let i = 0; i < enableLayers.length; i++) {
+      camera.layers.enable(enableLayers[i]);
+    }
+  }
+
+  try {
+    for (let i = 0; i < reps.length; i++) {
+      if (isDisposed?.()) return;
+      await waitWhilePaused(shouldPause, isDisposed);
+      if (isDisposed?.()) return;
+      try {
+        await compileObjectAsync(renderer, reps[i], camera, scene);
+      } catch {
+        // Non-fatal fallback
+      }
+      if (yieldEveryPrograms > 0 && (i + 1) % yieldEveryPrograms === 0 && i + 1 < reps.length) {
+        await waitAnimationFrame();
+      }
+    }
+  } finally {
+    camera.layers.mask = prevLayersMask;
+  }
+}
+
 export interface SceneShaderWarmupOptions {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;

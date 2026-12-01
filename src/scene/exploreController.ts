@@ -12,7 +12,7 @@ export interface ExploreController {
   ) => void;
   setVirtualMove: (right: number, forward: number) => void;
   toggleFreeLook: () => void;
-  update: (dt: number) => void;
+  update: (dt: number, flyDt?: number) => void;
   onBeforeMirrorRender: () => void;
   onAfterMirrorRender: () => void;
   dispose: () => void;
@@ -30,7 +30,7 @@ interface ExploreControllerOptions {
   spawnYaw: number;
   maxAniso: number;
   getPhoneProgress: () => number;
-  onAvatarReady?: (avatarGroup: THREE.Group) => void;
+  onAvatarReady?: (avatarGroup: THREE.Group, markRenderReady: () => void) => void;
   onPointerLockChange: (isLocked: boolean) => void;
 }
 
@@ -1416,6 +1416,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
 
   const bodyLoader = createGltfLoader();
   let avatarLoadStarted = false;
+  let avatarRenderReady = !onAvatarReady;
 
   function ensureAvatarLoaded() {
     if (avatarLoadStarted || disposed) return;
@@ -1503,7 +1504,9 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         const firstMatName = ((origMats[0] as THREE.Material | undefined)?.name || '').toLowerCase();
 
         // Compute exact primitive Y bounds (compacted per-primitive geometry)
-        obj.geometry.computeBoundingBox();
+        if (!obj.geometry.boundingBox) {
+          obj.geometry.computeBoundingBox();
+        }
         const bb = obj.geometry.boundingBox;
         const minY = bb ? bb.min.y : 0;
         const maxY = bb ? bb.max.y : 0;
@@ -1587,7 +1590,13 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         initHeadAndSkirtRigs(bRoot);
         mitaRoot = bRoot;
         mitaBodyGroup.add(bRoot);
-        onAvatarReady?.(mitaBodyGroup);
+        if (onAvatarReady) {
+          onAvatarReady(mitaBodyGroup, () => {
+            avatarRenderReady = true;
+          });
+        } else {
+          avatarRenderReady = true;
+        }
       },
       undefined,
       (err) => {
@@ -1889,7 +1898,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         onExitSyncCamera(camera.position, _vP, skipReturnFly);
       }
     },
-    update(dt: number) {
+    update(dt: number, flyDt = dt) {
       if (!exploreActive) {
         if (mitaBodyGroup.visible) mitaBodyGroup.visible = false;
         return;
@@ -1898,19 +1907,20 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         setFreeLook(false);
       }
       const step = Math.min(dt || 0.016, 0.035);
+      const flyStep = Math.min(flyDt || dt || 0.016, 0.25);
 
       if (exploreEnterFly) {
         if (exploreEnterFly.skipFirstStep) {
           exploreEnterFly.skipFirstStep = false;
         } else {
-          exploreEnterFly.t += step / exploreEnterFly.dur;
+          exploreEnterFly.t += flyStep / exploreEnterFly.dur;
         }
         const k = Math.min(1.0, exploreEnterFly.t);
         const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
         camera.position.lerpVectors(exploreEnterFly.fromPos, exploreEnterFly.toPos, e);
         camera.quaternion.slerpQuaternions(exploreEnterFly.fromQuat, exploreEnterFly.toQuat, e);
 
-        const bodyVisible = k > 0.45 && mitaRoot !== null;
+        const bodyVisible = k > 0.45 && mitaRoot !== null && avatarRenderReady;
         mitaBodyGroup.visible = bodyVisible;
         if (bodyVisible) {
           const sinY = Math.sin(exploreEnterFly.toYaw);
@@ -1987,7 +1997,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
       _exploreEuler.set(explorePitch, exploreYaw, 0, 'YXZ');
       camera.quaternion.setFromEuler(_exploreEuler);
 
-      mitaBodyGroup.visible = true;
+      mitaBodyGroup.visible = mitaRoot !== null && avatarRenderReady;
       let targetDiagYaw = 0.0;
       const dirSign = fwdIn < 0 ? -1.0 : 1.0;
       if (!moving) {

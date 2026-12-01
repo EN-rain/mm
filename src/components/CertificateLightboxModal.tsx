@@ -38,7 +38,7 @@ export function CertificateLightboxModal({
       onPointerUp={stopProp}
       onWheel={stopProp}
       onClick={onClose}
-      className="fixed inset-0 z-50 flex cursor-pointer items-center justify-center bg-[#180f18]/78 p-4 backdrop-blur-sm sm:p-8"
+      className="fixed inset-0 z-50 flex cursor-pointer items-center justify-center bg-[#180f18]/86 p-4 sm:p-8"
     >
       {!imgFailed ? (
         <img

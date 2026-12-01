@@ -216,7 +216,11 @@ class SpeakerSpatialAudioEngine {
   updateListenerFromCamera(camera: THREE.Camera) {
     if (!this.ctx) return;
     const listener = this.ctx.listener;
-    camera.updateWorldMatrix(true, false);
+    if (camera.parent) {
+      camera.updateWorldMatrix(true, false);
+    } else {
+      camera.updateMatrixWorld();
+    }
     const e = camera.matrixWorld.elements;
     this._camPos.x = e[12];
     this._camPos.y = e[13];

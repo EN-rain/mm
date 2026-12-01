@@ -378,21 +378,21 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
       if (planarMirrors.length === 0) return;
       camera.updateMatrixWorld();
 
-      // Skip redundant mirror re-renders on stationary/sub-pixel frames, keeping separate culled-pose tracking
+      // Skip redundant mirror re-renders on stationary/sub-pixel frames, keeping separate culled-pose tracking.
+      // When every mirror is proven outside the current camera frustum, off-screen prop animation cannot enter it.
+      if (
+        culledPoseValid &&
+        matchesCachedCamera(camera, lastCulledCamMatrixElements, lastCulledCamFov, 1e-5)
+      ) {
+        return;
+      }
       const matEps = isSoftwareGl ? 3e-4 : 2.5e-4;
-      if (!forceDynamic) {
-        if (
-          culledPoseValid &&
-          matchesCachedCamera(camera, lastCulledCamMatrixElements, lastCulledCamFov, 1e-5)
-        ) {
-          return;
-        }
-        if (
-          mirrorCacheValid &&
-          matchesCachedCamera(camera, lastCamMatrixElements, lastCamFov, matEps)
-        ) {
-          return;
-        }
+      if (
+        !forceDynamic &&
+        mirrorCacheValid &&
+        matchesCachedCamera(camera, lastCamMatrixElements, lastCamFov, matEps)
+      ) {
+        return;
       }
 
       _mCamPos.setFromMatrixPosition(camera.matrixWorld);
@@ -520,7 +520,7 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
           pm.mesh.visible = false;
           if (pm.hostMesh) pm.hostMesh.visible = false;
           r.setRenderTarget(pm.rt);
-          r.clear();
+          if (!r.autoClear) r.clear();
           r.render(scene, vc);
           if (pm.hostMesh) pm.hostMesh.visible = true;
           pm.mesh.visible = true;
@@ -636,7 +636,7 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
           if (pm.hostMesh) pm.hostMesh.visible = false;
           try {
             r.setRenderTarget(pm.rt);
-            r.clear();
+            if (!r.autoClear) r.clear();
             r.render(scene, vc);
           } finally {
             if (pm.hostMesh) pm.hostMesh.visible = true;

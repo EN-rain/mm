@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import type { NavSection } from '../types/scene';
 import { bedroomAudio } from '../scene/bedroomAudio';
+import { computeExpDampAlpha } from '../utils/motionMath';
 
 interface HudNavProps {
   activeSection: 'about' | 'works' | null;
@@ -216,9 +217,11 @@ export const HudNav = memo(function HudNav({
     mq?.addEventListener?.('change', onMqChange);
 
     const gaze = { rx: 0, ry: 0, targetRx: 0, targetRy: 0 };
+    let lastTiltTs = performance.now();
 
     const scheduleTick = () => {
       if (disposed || rafId !== 0 || document.hidden || !isDesktopTilt || !deckRef.current) return;
+      lastTiltTs = performance.now();
       rafId = requestAnimationFrame(animate);
     };
 
@@ -241,11 +244,15 @@ export const HudNav = memo(function HudNav({
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerleave', onPointerLeave);
 
-    function animate() {
+    function animate(now: number) {
       rafId = 0;
       if (disposed || document.hidden || !isDesktopTilt) return;
       const el = deckRef.current;
       if (!el) return;
+
+      const dtSec = Math.min(0.05, Math.max(0.001, (now - lastTiltTs) / 1000));
+      lastTiltTs = now;
+      const alpha = computeExpDampAlpha(5.65, dtSec);
 
       const dx = gaze.targetRx - gaze.rx;
       const dy = gaze.targetRy - gaze.ry;
@@ -253,8 +260,8 @@ export const HudNav = memo(function HudNav({
         gaze.rx = gaze.targetRx;
         gaze.ry = gaze.targetRy;
       } else {
-        gaze.rx += dx * 0.09;
-        gaze.ry += dy * 0.09;
+        gaze.rx += dx * alpha;
+        gaze.ry += dy * alpha;
         rafId = requestAnimationFrame(animate);
       }
 
@@ -491,7 +498,7 @@ export const HudNav = memo(function HudNav({
                     role="tab"
                     aria-selected={isSelected ? 'true' : 'false'}
                     onClick={() => onSelect(item.id)}
-                    className={`hud-mobile-skew-clip relative flex cursor-pointer items-center justify-center py-2 transition-all duration-150 select-none focus:outline-none ${
+                    className={`hud-mobile-skew-clip relative flex cursor-pointer items-center justify-center py-2 transition-colors duration-150 select-none focus:outline-none ${
                       isSelected
                         ? 'bg-gradient-to-r from-[#8a2e46] to-[#a63a50] text-[#faf5ed]'
                         : 'bg-[#f0e4d8]/80 text-[#4a1c2d] active:bg-[#e5d2c2]'

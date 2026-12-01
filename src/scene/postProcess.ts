@@ -26,6 +26,7 @@ export interface PostProcessPipeline {
 }
 
 const NORMAL_CLEAR_COLOR = new THREE.Color(0.5, 0.5, 1.0);
+const _prevClearColor = new THREE.Color();
 
 const FULLSCREEN_VERT = /* glsl */ `
   varying vec2 vUv;
@@ -521,7 +522,7 @@ export function createPostProcessPipeline(
       // Pass 1: Color + baked soft shadows -> colorRT + depthTex
       r.setRenderTarget(colorRT);
       r.setClearAlpha(1);
-      r.clear();
+      if (!r.autoClear) r.clear();
       r.render(scene, cam);
 
       // Pass 2: View-space normals -> normalRT (hiding non-outline particles/exterior scenery/translucent overlays & outline hulls)
@@ -545,18 +546,21 @@ export function createPostProcessPipeline(
 
         for (let i = 0; i < meshEntries.length; i++) {
           const e = meshEntries[i];
-          if (!e.mesh.visible) continue;
+          if (!e.mesh.visible || (e.visibilityRoot && !e.visibilityRoot.visible)) continue;
           e.mesh.material = e.isArray ? e.normalMats : e.normalMats[0];
         }
 
         r.setRenderTarget(normalRT);
+        const prevClearAlpha = r.getClearAlpha();
+        r.getClearColor(_prevClearColor);
         r.setClearColor(NORMAL_CLEAR_COLOR, 1);
-        r.clear();
+        if (!r.autoClear) r.clear();
         r.render(scene, cam);
+        r.setClearColor(_prevClearColor, prevClearAlpha);
 
         for (let i = 0; i < meshEntries.length; i++) {
           const e = meshEntries[i];
-          if (!e.mesh.visible) continue;
+          if (!e.mesh.visible || (e.visibilityRoot && !e.visibilityRoot.visible)) continue;
           e.mesh.material = e.isArray ? e.litMats : e.litMats[0];
         }
 
@@ -657,7 +661,7 @@ export function createPostProcessPipeline(
 
             r.setRenderTarget(colorRT);
             r.setClearAlpha(1);
-            r.clear();
+            if (!r.autoClear) r.clear();
             r.render(scene, cam);
           }
 
@@ -685,9 +689,12 @@ export function createPostProcessPipeline(
 
           if (!isSoftwareGl) {
             r.setRenderTarget(normalRT);
+            const prevClearAlpha = r.getClearAlpha();
+            r.getClearColor(_prevClearColor);
             r.setClearColor(NORMAL_CLEAR_COLOR, 1);
-            r.clear();
+            if (!r.autoClear) r.clear();
             r.render(scene, cam);
+            r.setClearColor(_prevClearColor, prevClearAlpha);
           }
         } finally {
           for (let i = 0; i < meshEntries.length; i++) {

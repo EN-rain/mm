@@ -20,42 +20,44 @@ export interface PreloadProgressSnapshot {
 
 /**
  * Stage 1 critical core assets loaded before the intro reveal opens the 3D bedroom:
- * architecture, centerpiece kotatsu, upright piano, exterior window scenery, and desktop wallpaper.
+ * architecture, centerpiece kotatsu & teacup, upright piano, desk speaker, windowsill statue,
+ * bench slippers, wall gallery prints, window scenery, and desktop wallpaper.
  */
 export const CORE_PRELOAD_ASSETS: readonly PreloadAssetSpec[] = [
   { url: '/assets/mita_bedroom.glb', kind: 'glb', estimatedBytes: 623_136, label: 'Bedroom architecture' },
   { url: '/assets/models/upright_piano.glb', kind: 'glb', estimatedBytes: 565_284, label: 'Upright piano' },
-  { url: '/assets/models/kotatsu.glb', kind: 'glb', estimatedBytes: 145_336, label: 'Kotatsu centerpiece' },
-  { url: '/assets/window-scenery.webp?v=1', kind: 'image', estimatedBytes: 249_570, label: 'Window sky scenery' },
-  { url: '/assets/desktop-wallpaper.webp?v=4', kind: 'image', estimatedBytes: 95_000, label: 'Desktop wallpaper' },
-  { url: '/assets/models/first_aid_kit.glb', kind: 'glb', estimatedBytes: 21_928, label: 'Shelf props' },
-  { url: '/assets/models/tonic_bottle.glb', kind: 'glb', estimatedBytes: 16_472, label: 'Shelf props' },
-  { url: '/assets/models/medicine_box.glb', kind: 'glb', estimatedBytes: 12_268, label: 'Shelf props' },
-  { url: '/assets/models/first_aid_kit_hard.glb', kind: 'glb', estimatedBytes: 11_160, label: 'Shelf props' },
-  { url: '/assets/models/medicine_bottle.glb', kind: 'glb', estimatedBytes: 10_640, label: 'Shelf props' },
-  { url: '/assets/models/pill_bottle.glb', kind: 'glb', estimatedBytes: 10_632, label: 'Shelf props' },
-  { url: '/assets/aircon.glb', kind: 'glb', estimatedBytes: 8_668, label: 'Wall air conditioner' },
-  { url: '/assets/models/bandages.glb', kind: 'glb', estimatedBytes: 6_832, label: 'Shelf props' },
-];
-
-/**
- * Stage 2 decorative and secondary interactive props streamed quietly in yielded micro-batches
- * right after the core bedroom reveals at 100% original visual quality.
- */
-export const SECONDARY_PRELOAD_ASSETS: readonly PreloadAssetSpec[] = [
   { url: '/assets/raiden_shogun_statue.glb', kind: 'glb', estimatedBytes: 356_120, label: 'Windowsill statue' },
-  { url: '/assets/raiden_sleeve_hd.webp?v=6', kind: 'image', estimatedBytes: 96_000, label: 'Phone sleeve texture' },
-  { url: '/assets/models/house_slippers.glb', kind: 'glb', estimatedBytes: 157_824, label: 'Entryway props' },
+  { url: '/assets/window-scenery.webp?v=1', kind: 'image', estimatedBytes: 249_570, label: 'Window sky scenery' },
+  { url: '/assets/models/house_slippers.glb', kind: 'glb', estimatedBytes: 157_824, label: 'Entryway slippers' },
   { url: '/assets/frames/sakura-shrine.webp', kind: 'image', estimatedBytes: 154_472, label: 'Wall artwork' },
+  { url: '/assets/models/kotatsu.glb', kind: 'glb', estimatedBytes: 145_336, label: 'Kotatsu centerpiece' },
   { url: '/assets/models/teacup.glb', kind: 'glb', estimatedBytes: 141_748, label: 'Ceramic teacup' },
   { url: '/assets/frames/starry-rooftop.webp', kind: 'image', estimatedBytes: 124_222, label: 'Wall artwork' },
   { url: '/assets/frames/coastal-train.webp', kind: 'image', estimatedBytes: 120_000, label: 'Wall artwork' },
   { url: '/assets/frames/music-atelier.webp', kind: 'image', estimatedBytes: 105_000, label: 'Wall artwork' },
   { url: '/assets/frames/botanical-moon.webp', kind: 'image', estimatedBytes: 105_000, label: 'Wall artwork' },
   { url: '/assets/frames/cat-vinyl.webp', kind: 'image', estimatedBytes: 105_000, label: 'Wall artwork' },
-  { url: '/assets/mita_hand_phone.glb', kind: 'glb', estimatedBytes: 28_424, label: 'Interactive phone' },
-  { url: '/assets/models/bunny_slippers.glb', kind: 'glb', estimatedBytes: 21_856, label: 'Entryway props' },
+  { url: '/assets/desktop-wallpaper.webp?v=4', kind: 'image', estimatedBytes: 95_000, label: 'Desktop wallpaper' },
+  { url: '/assets/models/bunny_slippers.glb', kind: 'glb', estimatedBytes: 21_856, label: 'Entryway slippers' },
+  { url: '/assets/models/first_aid_kit.glb', kind: 'glb', estimatedBytes: 21_928, label: 'Shelf props' },
+  { url: '/assets/models/tonic_bottle.glb', kind: 'glb', estimatedBytes: 16_472, label: 'Shelf props' },
+  { url: '/assets/models/medicine_box.glb', kind: 'glb', estimatedBytes: 12_268, label: 'Shelf props' },
+  { url: '/assets/models/first_aid_kit_hard.glb', kind: 'glb', estimatedBytes: 11_160, label: 'Shelf props' },
+  { url: '/assets/models/medicine_bottle.glb', kind: 'glb', estimatedBytes: 10_640, label: 'Shelf props' },
+  { url: '/assets/models/pill_bottle.glb', kind: 'glb', estimatedBytes: 10_632, label: 'Shelf props' },
   { url: '/assets/speaker.glb', kind: 'glb', estimatedBytes: 9_684, label: 'Desk speaker' },
+  { url: '/assets/aircon.glb', kind: 'glb', estimatedBytes: 8_668, label: 'Wall air conditioner' },
+  { url: '/assets/models/bandages.glb', kind: 'glb', estimatedBytes: 6_832, label: 'Shelf props' },
+];
+
+/**
+ * Stage 2 off-screen interactive assets streamed quietly after reveal completes
+ * (Explore avatar & Contacts smartphone sleeve).
+ */
+export const SECONDARY_PRELOAD_ASSETS: readonly PreloadAssetSpec[] = [
+  { url: '/assets/raiden_sleeve_hd.webp?v=6', kind: 'image', estimatedBytes: 96_000, label: 'Phone sleeve texture' },
+  { url: '/assets/mita_hand_phone.glb', kind: 'glb', estimatedBytes: 28_424, label: 'Interactive phone' },
+  { url: '/assets/raiden_shogun_smol.glb?v=7', kind: 'glb', estimatedBytes: 1_990_000, label: 'Explore avatar' },
 ];
 
 /**

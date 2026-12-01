@@ -42,6 +42,7 @@ export interface SceneCallbacks {
   onOpenDesktopApp: (appId: DesktopAppId) => void;
   onSectionChange: (section: 'about' | 'works' | null) => void;
   onBookPageChange?: (state: BookPageState) => void;
+  onAboutHudReadyChange?: (ready: boolean) => void;
   onSelectCertificate: (cert: CertificatePreviewItem, allCerts: CertificatePreviewItem[]) => void;
   onWebGLError?: (reason: string | null) => void;
   onPerfUpdate?: (metrics: PerfMetrics) => void;
@@ -75,6 +76,7 @@ export interface BedroomSceneHandle {
   toggleExploreFreeLook: () => void;
   isExploreMode: () => boolean;
   setOccluded: (occluded: boolean) => void;
+  notifyRevealComplete?: () => void;
   resetCamera: () => void;
 }
 
@@ -83,4 +85,5 @@ export interface MeshNormalEntry {
   isArray: boolean;
   litMats: THREE.Material[];
   normalMats: THREE.Material[];
+  visibilityRoot?: THREE.Object3D;
 }

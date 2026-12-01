@@ -603,6 +603,11 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
   }
   disposables.push(steamTex, steamGeo);
 
+  group.updateMatrixWorld(true);
+  group.matrixAutoUpdate = false;
+  heaterGlow.matrixAutoUpdate = false;
+  cupAnchor.matrixAutoUpdate = false;
+
   if (!deferTeacup) {
     loadTeacup(loadingManager);
   }

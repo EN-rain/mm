@@ -96,7 +96,30 @@ function precompressAssetsPlugin(): Plugin {
 export default defineConfig({
   plugins: [react(), tailwindcss(), prerenderSeoRoutesPlugin(), precompressAssetsPlugin()],
   resolve: {
-    dedupe: ['three'],
+    dedupe: [
+      'react',
+      'react-dom',
+      'react-dom/client',
+      'react/jsx-runtime',
+      'react/jsx-dev-runtime',
+      'three',
+    ],
+  },
+  optimizeDeps: {
+    holdUntilCrawlEnd: true,
+    include: [
+      'react',
+      'react-dom',
+      'react-dom/client',
+      'react/jsx-runtime',
+      'react/jsx-dev-runtime',
+      '@vercel/analytics/react',
+      'lucide-react',
+      'three',
+      'three/addons/loaders/GLTFLoader.js',
+      'three/addons/libs/meshopt_decoder.module.js',
+      'three/addons/utils/BufferGeometryUtils.js',
+    ],
   },
   server: {
     port: 3000,

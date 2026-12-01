@@ -43,25 +43,34 @@ const TypeDuelApp = lazy(() =>
 );
 
 const prewarmedOverlayImages: HTMLImageElement[] = [];
-let overlayAssetsPrewarmed = false;
+let overlayPrewarmPromise: Promise<void> | null = null;
 
 /**
- * Decodes desktop wallpaper and all app icon bitmaps in idle background so revealing
- * the HTML DesktopMonitorOverlay never incurs an image-decode frame hitch.
+ * Sequentially decodes desktop wallpaper and all app icon bitmaps in idle background
+ * so revealing the HTML DesktopMonitorOverlay never bursts all decoders in one frame.
  */
-export function prewarmDesktopOverlayAssets(): void {
-  if (overlayAssetsPrewarmed || typeof Image === 'undefined') return;
-  overlayAssetsPrewarmed = true;
-  const urls = [DESKTOP_WALLPAPER_URL, ...DESKTOP_APPS.map((app) => app.iconSrc)];
-  for (let i = 0; i < urls.length; i++) {
-    const img = new Image();
-    img.decoding = 'async';
-    img.src = urls[i];
-    if (typeof img.decode === 'function') {
-      img.decode().catch(() => undefined);
-    }
-    prewarmedOverlayImages.push(img);
+export function prewarmDesktopOverlayAssets(): Promise<void> {
+  if (overlayPrewarmPromise) return overlayPrewarmPromise;
+  if (typeof Image === 'undefined') {
+    overlayPrewarmPromise = Promise.resolve();
+    return overlayPrewarmPromise;
   }
+  const urls = [DESKTOP_WALLPAPER_URL, ...DESKTOP_APPS.map((app) => app.iconSrc)];
+  overlayPrewarmPromise = (async () => {
+    for (let i = 0; i < urls.length; i++) {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = urls[i];
+      prewarmedOverlayImages.push(img);
+      if (typeof img.decode === 'function') {
+        await img.decode().catch(() => undefined);
+      }
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 16);
+      });
+    }
+  })();
+  return overlayPrewarmPromise;
 }
 
 interface DesktopMonitorOverlayProps {
@@ -753,7 +762,7 @@ export const DesktopMonitorOverlay = memo(function DesktopMonitorOverlay({
             onContextMenu={(e) => e.preventDefault()}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
-            className="absolute z-40 w-[144px] rounded-lg border border-white/15 bg-[#181c26]/95 p-1 shadow-[0_14px_34px_rgba(0,0,0,0.62)] backdrop-blur-md"
+            className="absolute z-40 w-[144px] rounded-lg border border-white/15 bg-[#181c26]/97 p-1 shadow-[0_14px_34px_rgba(0,0,0,0.62)]"
           >
             <button
               type="button"
@@ -837,7 +846,7 @@ export const DesktopMonitorOverlay = memo(function DesktopMonitorOverlay({
                       {app.shortLabel}
                     </span>
                     <span
-                      className={`absolute bottom-[2px] left-1/2 h-[2px] -translate-x-1/2 rounded-full transition-all ${
+                      className={`absolute bottom-[2px] left-1/2 h-[2px] -translate-x-1/2 rounded-full transition-[width,background-color] ${
                         isFocused ? 'w-6 bg-sky-400' : 'w-[10px] bg-zinc-400'
                       }`}
                     />

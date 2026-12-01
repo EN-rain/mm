@@ -190,6 +190,7 @@ function injectPreloadLinks(entries: readonly ResourcePriorityEntry[]): HTMLLink
 
 interface BedroomCanvasProps {
   isLoading?: boolean;
+  isRevealed?: boolean;
   onProgress: (pct: number, label: string) => void;
   onLoaded: () => void;
   onPhoneOpenChange: (isOpen: boolean) => void;
@@ -201,6 +202,7 @@ interface BedroomCanvasProps {
   onOpenDesktopApp: (appId: DesktopAppId) => void;
   onSectionChange: (section: 'about' | 'works' | null) => void;
   onBookPageChange?: (state: BookPageState) => void;
+  onAboutHudReadyChange?: (ready: boolean) => void;
   onSelectCertificate: (cert: CertificatePreviewItem, allCerts: CertificatePreviewItem[]) => void;
   onPerfUpdate?: (metrics: PerfMetrics) => void;
   occluded?: boolean;
@@ -208,10 +210,9 @@ interface BedroomCanvasProps {
 
 export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasProps>(
   function BedroomCanvas(props, ref) {
-    const { isLoading = true } = props;
+    const { isLoading = true, isRevealed = false } = props;
     const containerRef = useRef<HTMLDivElement | null>(null);
     const controllerRef = useRef<BedroomSceneController | null>(null);
-    const preloadLinksRef = useRef<HTMLLinkElement[]>([]);
     const [webglError, setWebglError] = useState<string | null>(null);
 
     const callbacksRef = useRef<SceneCallbacks>({
@@ -226,6 +227,7 @@ export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasPr
       onOpenDesktopApp: props.onOpenDesktopApp,
       onSectionChange: props.onSectionChange,
       onBookPageChange: props.onBookPageChange,
+      onAboutHudReadyChange: props.onAboutHudReadyChange,
       onSelectCertificate: props.onSelectCertificate,
       onPerfUpdate: props.onPerfUpdate,
     });
@@ -242,6 +244,7 @@ export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasPr
       onOpenDesktopApp: props.onOpenDesktopApp,
       onSectionChange: props.onSectionChange,
       onBookPageChange: props.onBookPageChange,
+      onAboutHudReadyChange: props.onAboutHudReadyChange,
       onSelectCertificate: props.onSelectCertificate,
       onPerfUpdate: props.onPerfUpdate,
     };
@@ -252,10 +255,11 @@ export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasPr
     useLayoutEffect(() => {
       if (isLoading) {
         const highPriority = BEDROOM_RESOURCE_PRIORITY_MAP.filter((e) => e.priority === 'high');
-        const added = injectPreloadLinks(highPriority);
-        if (added.length > 0) {
-          preloadLinksRef.current.push(...added);
-        }
+        injectPreloadLinks(highPriority);
+        return;
+      }
+
+      if (!isRevealed) {
         return;
       }
 
@@ -270,10 +274,7 @@ export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasPr
 
       const injectSecondary = () => {
         if (cancelled) return;
-        const added = injectPreloadLinks(secondary);
-        if (added.length > 0) {
-          preloadLinksRef.current.push(...added);
-        }
+        injectPreloadLinks(secondary);
       };
 
       timerId = window.setTimeout(() => {
@@ -283,24 +284,14 @@ export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasPr
         } else {
           injectSecondary();
         }
-      }, 450);
+      }, 900);
 
       return () => {
         cancelled = true;
         window.clearTimeout(timerId);
         if (idleId !== 0) win.cancelIdleCallback?.(idleId);
       };
-    }, [isLoading]);
-
-    useEffect(() => {
-      return () => {
-        const links = preloadLinksRef.current;
-        for (let i = 0; i < links.length; i++) {
-          links[i].remove();
-        }
-        preloadLinksRef.current = [];
-      };
-    }, []);
+    }, [isLoading, isRevealed]);
 
     useEffect(() => {
       const container = containerRef.current;
@@ -321,6 +312,7 @@ export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasPr
           onOpenDesktopApp: (appId) => callbacksRef.current.onOpenDesktopApp(appId),
           onSectionChange: (sec) => callbacksRef.current.onSectionChange(sec),
           onBookPageChange: (pageState) => callbacksRef.current.onBookPageChange?.(pageState),
+          onAboutHudReadyChange: (ready) => callbacksRef.current.onAboutHudReadyChange?.(ready),
           onSelectCertificate: (cert, allCerts) =>
             callbacksRef.current.onSelectCertificate(cert, allCerts),
           onPerfUpdate: (metrics) => callbacksRef.current.onPerfUpdate?.(metrics),
@@ -369,6 +361,7 @@ export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasPr
           controllerRef.current?.setExploreMoveInput(right, forward),
         toggleExploreFreeLook: () => controllerRef.current?.toggleExploreFreeLook(),
         setOccluded: (occluded: boolean) => controllerRef.current?.setOccluded(occluded),
+        notifyRevealComplete: () => controllerRef.current?.notifyRevealComplete(),
         resetCamera: () => controllerRef.current?.resetCamera(),
       }),
       [],
@@ -382,7 +375,7 @@ export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasPr
           className="fixed inset-0 h-full w-full"
         />
         {webglError && (
-          <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#f6d8e2]/95 p-6 text-[#2e1622] backdrop-blur-sm">
+          <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#f6d8e2]/96 p-6 text-[#2e1622]">
             <div className="w-full max-w-md rounded-2xl border-[1.5px] border-[#5c283b] bg-[#faf5ed] p-7 shadow-[6px_6px_0_#6e2a3f]">
               <p className="font-mono text-xs font-bold tracking-[0.2em] text-[#a63a50] uppercase">
                 WebGL Fallback

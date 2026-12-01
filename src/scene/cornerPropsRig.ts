@@ -732,16 +732,19 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
           }
         });
 
-        const attach = async () => {
-          if (opts.onPrepareProp) {
-            await opts.onPrepareProp(anchor);
-          }
-          if (disposed) return;
+        if (opts.onPrepareProp) {
+          void (async () => {
+            await opts.onPrepareProp!(anchor);
+            if (disposed) return;
+            benchGroup.add(anchor);
+            anchor.updateMatrixWorld(true);
+            onAssetLoaded?.();
+          })();
+        } else {
           benchGroup.add(anchor);
           anchor.updateMatrixWorld(true);
           onAssetLoaded?.();
-        };
-        void attach();
+        }
       },
       undefined,
       (err) => {

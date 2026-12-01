@@ -86,13 +86,15 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
   phoneCanvas.height = LOGICAL_H * CANVAS_SCALE;
   const pctx = phoneCanvas.getContext('2d')!;
   const phoneTex = new THREE.CanvasTexture(phoneCanvas);
+  const useMipmaps = maxAniso > 1;
   phoneTex.colorSpace = THREE.SRGBColorSpace;
   phoneTex.anisotropy = Math.min(maxAniso, 16);
-  phoneTex.minFilter = THREE.LinearMipmapLinearFilter;
+  phoneTex.minFilter = useMipmaps ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
   phoneTex.magFilter = THREE.LinearFilter;
-  phoneTex.generateMipmaps = true;
+  phoneTex.generateMipmaps = useMipmaps;
 
   let phoneHoverIdx = -1;
+  let needsRedrawOnOpen = false;
   let phoneToast = '';
   let phoneToastUntil = 0;
   let lastPhoneMinuteKey = '';
@@ -114,6 +116,7 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
       isArray,
       litMats,
       normalMats: litMats.map(() => normalMaskMat),
+      visibilityRoot: phoneRigGroup,
     };
     meshEntries.push(entry);
     addedNormalEntries.push(entry);
@@ -764,11 +767,19 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
   const pointer = new THREE.Vector2();
 
   function updatePointerFromClient(clientX: number, clientY: number) {
-    const rect = domElement.getBoundingClientRect();
-    const w = rect.width || domElement.clientWidth || window.innerWidth || 1;
-    const h = rect.height || domElement.clientHeight || window.innerHeight || 1;
-    pointer.x = ((clientX - rect.left) / w) * 2 - 1;
-    pointer.y = -((clientY - rect.top) / h) * 2 + 1;
+    if (getViewportSize) {
+      const vp = getViewportSize();
+      const w = vp.width || 1;
+      const h = vp.height || 1;
+      pointer.x = (clientX / w) * 2 - 1;
+      pointer.y = -(clientY / h) * 2 + 1;
+    } else {
+      const rect = domElement.getBoundingClientRect();
+      const w = rect.width || domElement.clientWidth || window.innerWidth || 1;
+      const h = rect.height || domElement.clientHeight || window.innerHeight || 1;
+      pointer.x = ((clientX - rect.left) / w) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / h) * 2 + 1;
+    }
     raycaster.setFromCamera(pointer, camera);
   }
 
@@ -804,6 +815,9 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
       phoneTarget = isOpen ? 1.0 : 0.0;
       if (!isOpen && phoneHoverIdx !== -1) {
         phoneHoverIdx = -1;
+        needsRedrawOnOpen = true;
+      } else if (isOpen && needsRedrawOnOpen) {
+        needsRedrawOnOpen = false;
         drawPhoneScreen(performance.now() * 0.001);
       }
     },
