@@ -834,6 +834,14 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
       drawPhoneScreen(nowSec);
     },
     update(nowSec: number, dt: number) {
+      if (phoneTarget === 0 && phoneProgress === 0 && !phoneRigGroup.visible) {
+        const baseCameraFov = getBaseFov ? getBaseFov() : initialCameraFov;
+        if (Math.abs(camera.fov - baseCameraFov) > 1e-4) {
+          camera.fov = baseCameraFov;
+          camera.updateProjectionMatrix();
+        }
+        return;
+      }
       const step = Math.min(dt || 0.016, 0.05) * 2.4;
       if (Math.abs(phoneProgress - phoneTarget) > 0.001) {
         phoneProgress +=

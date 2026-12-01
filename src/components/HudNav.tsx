@@ -473,7 +473,6 @@ export const HudNav = memo(function HudNav({
         >
           <nav
             aria-label="Primary Navigation"
-            role="tablist"
             className="relative flex items-center gap-1.5 overflow-hidden rounded-[8px] border-[1.5px] border-[#5c283b] bg-[#faf5ed]/[0.97] p-1.5 shadow-[0_3px_0_#8a2e46,0_10px_24px_rgba(74,28,45,0.22)]"
           >
             {/* Mobile Top-Left EN Icon */}
@@ -488,7 +487,11 @@ export const HudNav = memo(function HudNav({
               </span>
             </button>
 
-            <div className="grid flex-1 grid-cols-4 gap-1">
+            <div
+              role="tablist"
+              aria-label="Primary Sections"
+              className="grid flex-1 grid-cols-4 gap-1"
+            >
               {NAV_ITEMS.map((item) => {
                 const isSelected = isItemSelected(item.id);
                 return (

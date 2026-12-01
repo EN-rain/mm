@@ -131,6 +131,9 @@ export function createPostProcessPipeline(
   });
 
   const postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  postCamera.updateMatrixWorld(true);
+  postCamera.matrixAutoUpdate = false;
+
   // Single clipped fullscreen triangle avoids diagonal 2x2 pixel-quad helper overdraw on all 6 fullscreen passes
   const postQuadGeo = new THREE.BufferGeometry();
   postQuadGeo.setAttribute(
@@ -138,6 +141,17 @@ export function createPostProcessPipeline(
     new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3),
   );
   postQuadGeo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 2, 0, 0, 2], 2));
+
+  const createFullscreenScene = (material: THREE.Material): THREE.Scene => {
+    const passScene = new THREE.Scene();
+    passScene.matrixWorldAutoUpdate = false;
+    const tri = new THREE.Mesh(postQuadGeo, material);
+    tri.frustumCulled = false;
+    tri.updateMatrixWorld(true);
+    tri.matrixAutoUpdate = false;
+    passScene.add(tri);
+    return passScene;
+  };
 
   // Pre-folded linear depth constants: linearZ = (near * far) / (far - depth * (far - near))
   const depthParamsVec = new THREE.Vector3(
@@ -148,36 +162,52 @@ export function createPostProcessPipeline(
   const far95 = camera.far * 0.95;
   const invFar = 1.0 / Math.max(1.0, camera.far);
 
-  // Half-res golden-angle SSAO kernel: 12 taps on GPU, 8 evenly-spaced taps on CPU-only (smoothed by bilateral denoise)
+  // Half-res golden-angle SSAO kernel (4-wide SIMD batched taps with pre-folded rotRad matrix):
+  // 12 taps on GPU (3 SIMD batches), 8 evenly-spaced taps on CPU-only (2 SIMD batches)
   const aoKernelGlsl = isSoftwareGl
     ? /* glsl */ `
-        ao += aoTap(vUv + (rot * vec2( 0.3600,  0.0000)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2(-0.3350,  0.3068)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2( 0.0480, -0.5460)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2( 0.3980,  0.4820)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2(-0.6920, -0.1166)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2( 0.5940, -0.5030)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2(-0.0940,  0.8610)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2(-0.5620, -0.7380)) * rad, dC);
+        ao += aoTap4(
+          vUv + rotRad * vec2( 0.3600,  0.0000),
+          vUv + rotRad * vec2(-0.3350,  0.3068),
+          vUv + rotRad * vec2( 0.0480, -0.5460),
+          vUv + rotRad * vec2( 0.3980,  0.4820),
+          dC
+        );
+        ao += aoTap4(
+          vUv + rotRad * vec2(-0.6920, -0.1166),
+          vUv + rotRad * vec2( 0.5940, -0.5030),
+          vUv + rotRad * vec2(-0.0940,  0.8610),
+          vUv + rotRad * vec2(-0.5620, -0.7380),
+          dC
+        );
         ao = clamp((ao * 0.14375), 0.0, 0.72);
       `
     : /* glsl */ `
-        ao += aoTap(vUv + (rot * vec2( 0.3500,  0.0000)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2(-0.3016,  0.2762)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2( 0.0410, -0.4664)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2( 0.3357,  0.4067)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2(-0.5797, -0.0977)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2( 0.4910, -0.4158)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2(-0.0764,  0.7004)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2(-0.4611, -0.6061)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2( 0.8054,  0.1656)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2(-0.6780,  0.5484)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2( 0.1112, -0.9344)) * rad, dC);
-        ao += aoTap(vUv + (rot * vec2( 0.5920,  0.8060)) * rad, dC);
+        ao += aoTap4(
+          vUv + rotRad * vec2( 0.3500,  0.0000),
+          vUv + rotRad * vec2(-0.3016,  0.2762),
+          vUv + rotRad * vec2( 0.0410, -0.4664),
+          vUv + rotRad * vec2( 0.3357,  0.4067),
+          dC
+        );
+        ao += aoTap4(
+          vUv + rotRad * vec2(-0.5797, -0.0977),
+          vUv + rotRad * vec2( 0.4910, -0.4158),
+          vUv + rotRad * vec2(-0.0764,  0.7004),
+          vUv + rotRad * vec2(-0.4611, -0.6061),
+          dC
+        );
+        ao += aoTap4(
+          vUv + rotRad * vec2( 0.8054,  0.1656),
+          vUv + rotRad * vec2(-0.6780,  0.5484),
+          vUv + rotRad * vec2( 0.1112, -0.9344),
+          vUv + rotRad * vec2( 0.5920,  0.8060),
+          dC
+        );
         ao = clamp((ao * 0.09583333), 0.0, 0.72);
       `;
 
-  // Pass 2a: Half-res golden-angle SSAO using fast Interleaved Gradient Noise (no per-pixel sin hash)
+  // Pass 2a: Half-res golden-angle SSAO using fast Interleaved Gradient Noise + 4-wide SIMD depth taps
   const aoMat = new THREE.ShaderMaterial({
     depthTest: false,
     depthWrite: false,
@@ -201,10 +231,18 @@ export function createPostProcessPipeline(
         return uDepthParams.x / (uDepthParams.y - texture2D(tDepth, uv).x * uDepthParams.z);
       }
 
-      float aoTap(vec2 uv, float dC) {
-        float diff = dC - readLinearDepth(uv);
-        if (diff <= 0.014 || diff >= 0.48) return 0.0;
-        return smoothstep(0.014, 0.095, diff) * smoothstep(0.48, 0.08, diff);
+      float aoTap4(vec2 uv0, vec2 uv1, vec2 uv2, vec2 uv3, float dC) {
+        vec4 zRaw = vec4(
+          texture2D(tDepth, uv0).x,
+          texture2D(tDepth, uv1).x,
+          texture2D(tDepth, uv2).x,
+          texture2D(tDepth, uv3).x
+        );
+        vec4 diffs = vec4(dC) - (uDepthParams.x / (uDepthParams.y - zRaw * uDepthParams.z));
+        vec4 contrib =
+          smoothstep(vec4(0.014), vec4(0.095), diffs) *
+          (vec4(1.0) - smoothstep(vec4(0.08), vec4(0.48), diffs));
+        return dot(contrib, vec4(1.0));
       }
 
       void main() {
@@ -221,7 +259,8 @@ export function createPostProcessPipeline(
         float ang = ign * 6.2831853;
         float ca = cos(ang);
         float sa = sin(ang);
-        mat2 rot = mat2(ca, -sa, sa, ca);
+        // Pre-folded rotation + texel radius matrix (mathematically identical to (rot * v) * rad)
+        mat2 rotRad = mat2(ca * rad.x, -sa * rad.y, sa * rad.x, ca * rad.y);
 
         float ao = 0.0;
         ${aoKernelGlsl}
@@ -235,10 +274,9 @@ export function createPostProcessPipeline(
       }
     `,
   });
-  const aoScene = new THREE.Scene();
-  aoScene.add(new THREE.Mesh(postQuadGeo, aoMat));
+  const aoScene = createFullscreenScene(aoMat);
 
-  // Pass 2b: Half-res 5-tap depth-preserving bilateral denoise using fast rational falloff (zero software exp())
+  // Pass 2b: Half-res 5-tap depth-preserving bilateral denoise (sky early-out + 4-wide SIMD rational falloff)
   const aoBlurMat = new THREE.ShaderMaterial({
     depthTest: false,
     depthWrite: false,
@@ -252,44 +290,32 @@ export function createPostProcessPipeline(
       uniform vec2 uAoTexel;
       varying vec2 vUv;
 
-      float unpackDepth(vec2 gb) {
-        return gb.x + gb.y * 0.00392157;
-      }
-
-      float depthWeight(float dN, float dC) {
-        float dd = abs(dN - dC) * 420.0;
-        return 1.0 / (1.0 + dd * dd);
-      }
-
       void main() {
         vec4 c = texture2D(tAO, vUv);
-        float dC = unpackDepth(c.gb);
-        float sum = c.r * 2.0;
-        float wSum = 2.0;
+        // Sky/exterior pixels pack dHi = 1.0 (valid geometry max is 254/255 ≈ 0.9961) and are skipped in composite
+        if (c.g > 0.998) {
+          gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+          return;
+        }
+        float dC = c.g + c.b * 0.00392157;
 
         vec2 o = uAoTexel;
         vec4 s0 = texture2D(tAO, vUv + vec2(-o.x, -o.y));
-        float w0 = depthWeight(unpackDepth(s0.gb), dC);
-        sum += s0.r * w0; wSum += w0;
-
         vec4 s1 = texture2D(tAO, vUv + vec2( o.x, -o.y));
-        float w1 = depthWeight(unpackDepth(s1.gb), dC);
-        sum += s1.r * w1; wSum += w1;
-
         vec4 s2 = texture2D(tAO, vUv + vec2(-o.x,  o.y));
-        float w2 = depthWeight(unpackDepth(s2.gb), dC);
-        sum += s2.r * w2; wSum += w2;
-
         vec4 s3 = texture2D(tAO, vUv + vec2( o.x,  o.y));
-        float w3 = depthWeight(unpackDepth(s3.gb), dC);
-        sum += s3.r * w3; wSum += w3;
 
+        vec4 dN = vec4(s0.g, s1.g, s2.g, s3.g) + vec4(s0.b, s1.b, s2.b, s3.b) * 0.00392157;
+        vec4 dd = abs(dN - vec4(dC)) * 420.0;
+        vec4 w = vec4(1.0) / (vec4(1.0) + dd * dd);
+
+        float sum = c.r * 2.0 + dot(vec4(s0.r, s1.r, s2.r, s3.r), w);
+        float wSum = 2.0 + dot(w, vec4(1.0));
         gl_FragColor = vec4(sum / wSum, 0.0, 0.0, 1.0);
       }
     `,
   });
-  const aoBlurScene = new THREE.Scene();
-  aoBlurScene.add(new THREE.Mesh(postQuadGeo, aoBlurMat));
+  const aoBlurScene = createFullscreenScene(aoBlurMat);
 
   // Pass 2c: Quarter-res 4x4 box downsample + bright window sunlight threshold extraction
   const bloomExtractMat = new THREE.ShaderMaterial({
@@ -326,8 +352,7 @@ export function createPostProcessPipeline(
       }
     `,
   });
-  const bloomExtractScene = new THREE.Scene();
-  bloomExtractScene.add(new THREE.Mesh(postQuadGeo, bloomExtractMat));
+  const bloomExtractScene = createFullscreenScene(bloomExtractMat);
 
   // Pass 2d / 2e: Separable 9-tap hardware-bilinear Gaussian blur (5 taps/pass at 1/16th pixel count)
   const bloomBlurMat = new THREE.ShaderMaterial({
@@ -353,10 +378,8 @@ export function createPostProcessPipeline(
       }
     `,
   });
-  const bloomBlurScene = new THREE.Scene();
-  bloomBlurScene.add(new THREE.Mesh(postQuadGeo, bloomBlurMat));
+  const bloomBlurScene = createFullscreenScene(bloomBlurMat);
 
-  const postScene = new THREE.Scene();
   const postMat = new THREE.ShaderMaterial({
     depthTest: false,
     depthWrite: false,
@@ -438,23 +461,27 @@ export function createPostProcessPipeline(
           // Early-skip past outline fade distance (14m)
           if (dC < 14.0) {
             vec2 o = uTexelSize * 1.05;
-            float d0 = readLinearDepth(vUv + vec2(-o.x, -o.y));
-            float d1 = readLinearDepth(vUv + vec2( o.x,  o.y));
-            float d2 = readLinearDepth(vUv + vec2( o.x, -o.y));
-            float d3 = readLinearDepth(vUv + vec2(-o.x,  o.y));
+            vec2 uv00 = vUv + vec2(-o.x, -o.y);
+            vec2 uv11 = vUv + vec2( o.x,  o.y);
+            vec2 uv10 = vUv + vec2( o.x, -o.y);
+            vec2 uv01 = vUv + vec2(-o.x,  o.y);
 
-            float dDiff = (abs(d0 - d1) + abs(d2 - d3)) / max(dC, 0.35);
+            vec4 zRaw = vec4(
+              texture2D(tDepth, uv00).x,
+              texture2D(tDepth, uv11).x,
+              texture2D(tDepth, uv10).x,
+              texture2D(tDepth, uv01).x
+            );
+            vec4 d4 = uDepthParams.x / (uDepthParams.y - zRaw * uDepthParams.z);
+
+            float dDiff = (abs(d4.x - d4.y) + abs(d4.z - d4.w)) / max(dC, 0.35);
             float depthEdge = smoothstep(0.016, 0.048, dDiff);
 
             // Skip all 4 normal fetches + 2 length() calls whenever depthEdge already exceeds max normalEdge (0.52)
             float edgeMax = depthEdge;
             if (depthEdge < 0.52) {
-              vec3 dt1 =
-                texture2D(tNormal, vUv + vec2(-o.x, -o.y)).xyz -
-                texture2D(tNormal, vUv + vec2( o.x,  o.y)).xyz;
-              vec3 dt2 =
-                texture2D(tNormal, vUv + vec2( o.x, -o.y)).xyz -
-                texture2D(tNormal, vUv + vec2(-o.x,  o.y)).xyz;
+              vec3 dt1 = texture2D(tNormal, uv00).xyz - texture2D(tNormal, uv11).xyz;
+              vec3 dt2 = texture2D(tNormal, uv10).xyz - texture2D(tNormal, uv01).xyz;
               // Cauchy-Schwarz: a+b > 0.34 => a^2+b^2 > 0.34^2 / 2 = 0.0578; skip both sqrt()s on flat interiors
               float dSq = dot(dt1, dt1) + dot(dt2, dt2);
               if (dSq > 0.0578) {
@@ -466,7 +493,7 @@ export function createPostProcessPipeline(
 
             if (edgeMax > 0.001) {
               float distFade = 1.0 - smoothstep(6.5, 14.0, dC);
-              float edge = clamp(edgeMax, 0.0, 1.0) * distFade * uOutlineStrength;
+              float edge = edgeMax * distFade * uOutlineStrength;
               if (edge > 0.001) {
                 vec3 ink = mix(uOutlineColorSrgb, uOutlineColorSrgb * col * 1.4, 0.35);
                 col = mix(col, ink, edge);
@@ -480,7 +507,7 @@ export function createPostProcessPipeline(
     `,
   });
 
-  postScene.add(new THREE.Mesh(postQuadGeo, postMat));
+  const postScene = createFullscreenScene(postMat);
 
   let curBloomW = bloomW;
   let curBloomH = bloomH;
@@ -525,11 +552,16 @@ export function createPostProcessPipeline(
       if (!r.autoClear) r.clear();
       r.render(scene, cam);
 
-      // Pass 2: View-space normals -> normalRT (hiding non-outline particles/exterior scenery/translucent overlays & outline hulls)
+      // Pass 2: View-space normals -> normalRT (reuses exact world matrices computed in Pass 1)
       if (meshEntries.length > 0) {
         const prevBg = scene.background;
         const prevShadowAuto = r.shadowMap.autoUpdate;
+        const prevSceneMatrixAuto = scene.matrixWorldAutoUpdate;
+        const prevClearAlpha = r.getClearAlpha();
+        r.getClearColor(_prevClearColor);
+
         r.shadowMap.autoUpdate = false;
+        scene.matrixWorldAutoUpdate = false;
         dustMotes.visible = false;
         scene.background = null;
 
@@ -550,59 +582,68 @@ export function createPostProcessPipeline(
           e.mesh.material = e.isArray ? e.normalMats : e.normalMats[0];
         }
 
-        r.setRenderTarget(normalRT);
-        const prevClearAlpha = r.getClearAlpha();
-        r.getClearColor(_prevClearColor);
-        r.setClearColor(NORMAL_CLEAR_COLOR, 1);
-        if (!r.autoClear) r.clear();
-        r.render(scene, cam);
-        r.setClearColor(_prevClearColor, prevClearAlpha);
+        try {
+          r.setRenderTarget(normalRT);
+          r.setClearColor(NORMAL_CLEAR_COLOR, 1);
+          if (!r.autoClear) r.clear();
+          r.render(scene, cam);
+        } finally {
+          r.setClearColor(_prevClearColor, prevClearAlpha);
+          for (let i = 0; i < meshEntries.length; i++) {
+            const e = meshEntries[i];
+            if (!e.mesh.visible || (e.visibilityRoot && !e.visibilityRoot.visible)) continue;
+            e.mesh.material = e.isArray ? e.litMats : e.litMats[0];
+          }
 
-        for (let i = 0; i < meshEntries.length; i++) {
-          const e = meshEntries[i];
-          if (!e.mesh.visible || (e.visibilityRoot && !e.visibilityRoot.visible)) continue;
-          e.mesh.material = e.isArray ? e.litMats : e.litMats[0];
-        }
-
-        if (normalPassHidden) {
-          for (let i = 0; i < normalPassHidden.length; i++) {
-            const obj = normalPassHidden[i];
-            if (obj) {
-              obj.visible = hiddenPrevVis[i];
+          if (normalPassHidden) {
+            for (let i = 0; i < normalPassHidden.length; i++) {
+              const obj = normalPassHidden[i];
+              if (obj) {
+                obj.visible = hiddenPrevVis[i];
+              }
             }
           }
+
+          scene.background = prevBg;
+          dustMotes.visible = true;
+          scene.matrixWorldAutoUpdate = prevSceneMatrixAuto;
+          r.shadowMap.autoUpdate = prevShadowAuto;
+        }
+      }
+
+      // All 6 fullscreen triangle passes overwrite 100% of every pixel (depthTest/depthWrite = false),
+      // so disabling autoClear skips 6 redundant full-target framebuffer clears every frame.
+      const prevAutoClear = r.autoClear;
+      r.autoClear = false;
+      try {
+        // Pass 2a / 2b: Half-res bilateral SSAO (extract -> depth-aware denoise)
+        r.setRenderTarget(aoRT_A);
+        r.render(aoScene, postCamera);
+        r.setRenderTarget(aoRT_B);
+        r.render(aoBlurScene, postCamera);
+
+        // Pass 2c / 2d / 2e: Quarter-res separable Gaussian bloom
+        if (postMat.uniforms.uBloomStrength.value > 0.001) {
+          r.setRenderTarget(bloomRT_A);
+          r.render(bloomExtractScene, postCamera);
+
+          bloomBlurMat.uniforms.tInput.value = bloomRT_A.texture;
+          bloomBlurMat.uniforms.uDir.value.set(1 / curBloomW, 0);
+          r.setRenderTarget(bloomRT_B);
+          r.render(bloomBlurScene, postCamera);
+
+          bloomBlurMat.uniforms.tInput.value = bloomRT_B.texture;
+          bloomBlurMat.uniforms.uDir.value.set(0, 1 / curBloomH);
+          r.setRenderTarget(bloomRT_A);
+          r.render(bloomBlurScene, postCamera);
         }
 
-        scene.background = prevBg;
-        dustMotes.visible = true;
-        r.shadowMap.autoUpdate = prevShadowAuto;
+        // Pass 3: Full-res composite (color grading + denoised SSAO + bloom + crisp anime outlines) -> screen
+        r.setRenderTarget(null);
+        r.render(postScene, postCamera);
+      } finally {
+        r.autoClear = prevAutoClear;
       }
-
-      // Pass 2a / 2b: Half-res bilateral SSAO (extract -> depth-aware denoise)
-      r.setRenderTarget(aoRT_A);
-      r.render(aoScene, postCamera);
-      r.setRenderTarget(aoRT_B);
-      r.render(aoBlurScene, postCamera);
-
-      // Pass 2c / 2d / 2e: Quarter-res separable Gaussian bloom
-      if (postMat.uniforms.uBloomStrength.value > 0.001) {
-        r.setRenderTarget(bloomRT_A);
-        r.render(bloomExtractScene, postCamera);
-
-        bloomBlurMat.uniforms.tInput.value = bloomRT_A.texture;
-        bloomBlurMat.uniforms.uDir.value.set(1 / curBloomW, 0);
-        r.setRenderTarget(bloomRT_B);
-        r.render(bloomBlurScene, postCamera);
-
-        bloomBlurMat.uniforms.tInput.value = bloomRT_B.texture;
-        bloomBlurMat.uniforms.uDir.value.set(0, 1 / curBloomH);
-        r.setRenderTarget(bloomRT_A);
-        r.render(bloomBlurScene, postCamera);
-      }
-
-      // Pass 3: Full-res composite (color grading + denoised SSAO + bloom + crisp anime outlines) -> screen
-      r.setRenderTarget(null);
-      r.render(postScene, postCamera);
     },
     async warmUp(
       r: THREE.WebGLRenderer,
@@ -723,6 +764,8 @@ export function createPostProcessPipeline(
       //    so FBO attachments, depth textures, and fragment pipelines are 100% warm before frame 1.
       if (!isSoftwareGl) {
         const prevTarget = r.getRenderTarget();
+        const prevAutoClear = r.autoClear;
+        r.autoClear = false;
         try {
           r.setRenderTarget(aoRT_A);
           r.render(aoScene, postCamera);
@@ -743,6 +786,7 @@ export function createPostProcessPipeline(
           r.setRenderTarget(null);
           r.render(postScene, postCamera);
         } finally {
+          r.autoClear = prevAutoClear;
           r.setRenderTarget(prevTarget);
         }
       }

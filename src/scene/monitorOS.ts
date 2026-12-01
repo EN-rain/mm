@@ -1162,6 +1162,7 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     return -1;
   }
 
+  const screenCorners = [cornerTL, cornerTR, cornerBL, cornerBR] as const;
   let lastBootDrawMs = 0;
   let lastClockCheckSec = -1;
 
@@ -1297,9 +1298,8 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       const w = viewportW || domElement.clientWidth || window.innerWidth || 1;
       const h = viewportH || domElement.clientHeight || window.innerHeight || 1;
 
-      const corners = [cornerTL, cornerTR, cornerBL, cornerBR];
       for (let i = 0; i < 4; i++) {
-        projTmp[i].copy(corners[i]).project(camera);
+        projTmp[i].copy(screenCorners[i]).project(camera);
         if (projTmp[i].z < -1 || projTmp[i].z > 1) return null;
       }
 

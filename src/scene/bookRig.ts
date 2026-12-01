@@ -277,7 +277,26 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     }
   };
 
-  idlePrefetchTimerId = window.setTimeout(scheduleIdleWarm, 1200);
+  let idleWarmArmed = true;
+  const removeIdleWarmListeners = () => {
+    if (!idleWarmArmed) return;
+    idleWarmArmed = false;
+    window.removeEventListener('pointerdown', onFirstBookWarmInteraction);
+    window.removeEventListener('keydown', onFirstBookWarmInteraction);
+    window.removeEventListener('touchstart', onFirstBookWarmInteraction);
+  };
+
+  const onFirstBookWarmInteraction = () => {
+    removeIdleWarmListeners();
+    if (bookDisposed || idlePrefetchTimerId !== 0) return;
+    idlePrefetchTimerId = window.setTimeout(scheduleIdleWarm, 900);
+  };
+
+  // Wait for first user interaction before background-warming off-screen 768x1020 diary pages
+  // and downloading inner photos/certificates (opening the book still warms immediately on demand).
+  window.addEventListener('pointerdown', onFirstBookWarmInteraction, { passive: true, once: true });
+  window.addEventListener('keydown', onFirstBookWarmInteraction, { passive: true, once: true });
+  window.addEventListener('touchstart', onFirstBookWarmInteraction, { passive: true, once: true });
 
   // Procedural per-sheet striated page-edge texture + bumpMap
   function buildProceduralPageEdgeTextures() {
@@ -2633,6 +2652,7 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     },
     dispose() {
       bookDisposed = true;
+      removeIdleWarmListeners();
       if (idlePrefetchTimerId !== 0) {
         window.clearTimeout(idlePrefetchTimerId);
         idlePrefetchTimerId = 0;

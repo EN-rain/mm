@@ -124,6 +124,10 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private lastMonitorRect: MonitorViewportRect | null = null;
   private viewportW = window.innerWidth;
   private viewportH = window.innerHeight;
+  private viewportSizeScratch = {
+    width: window.innerWidth,
+    height: window.innerHeight,
+  };
   private canvasRect = {
     left: 0,
     top: 0,
@@ -157,6 +161,8 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private introRevealSafetyTimerId = 0;
   private isIntroRevealing = false;
   private postRevealStarted = false;
+  private stage2InteractionTriggered = false;
+  private removeStage2InteractionListeners: (() => void) | null = null;
   private secondaryTimerIds: number[] = [];
   private maxAniso = 4;
   private preloadAbort = new AbortController();
@@ -197,6 +203,14 @@ export class BedroomSceneController implements BedroomSceneHandle {
       isPhoneAnimating ||
       this.monitorOS?.getPowerState() === 'booting'
     );
+  };
+
+  private handleBeforeMirrorRender = () => {
+    this.exploreCtrl?.onBeforeMirrorRender();
+  };
+
+  private handleAfterMirrorRender = () => {
+    this.exploreCtrl?.onAfterMirrorRender();
   };
 
   private warmUpAvatarShaders(avatarGroup: THREE.Group, markRenderReady: () => void) {
@@ -381,9 +395,9 @@ export class BedroomSceneController implements BedroomSceneHandle {
       vertexShader: /* glsl */ `
         attribute float aPhase;
         uniform float uTime;
-        varying float vPhase;
+        varying float vAlpha;
         void main() {
-          vPhase = aPhase;
+          vAlpha = (0.5 + 0.5 * sin(uTime * 1.8 + aPhase)) * 0.38;
           vec3 p = position + vec3(sin(uTime * 0.35 + aPhase) * 0.05, cos(uTime * 0.28 + aPhase) * 0.05, 0.0);
           vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
           gl_PointSize = clamp(10.0 / -mvPosition.z, 1.8, 4.5);
@@ -391,14 +405,13 @@ export class BedroomSceneController implements BedroomSceneHandle {
         }
       `,
       fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying float vPhase;
+        varying float vAlpha;
         void main() {
-          float d = length(gl_PointCoord - vec2(0.5));
-          if (d > 0.5) discard;
-          float glow = pow(1.0 - d * 2.0, 2.0);
-          float tw = 0.5 + 0.5 * sin(uTime * 1.8 + vPhase);
-          gl_FragColor = vec4(1.0, 0.96, 0.94, glow * tw * 0.38);
+          vec2 d = gl_PointCoord - vec2(0.5);
+          float dSq = dot(d, d);
+          if (dSq > 0.25) discard;
+          float t = 1.0 - sqrt(dSq) * 2.0;
+          gl_FragColor = vec4(1.0, 0.96, 0.94, t * t * vAlpha);
         }
       `,
     });
@@ -730,7 +743,11 @@ export class BedroomSceneController implements BedroomSceneHandle {
         this.callbacks.onOpenLetterPrompt?.();
       },
       getBaseFov: () => getBaseCameraFov(this.viewportW, this.viewportH),
-      getViewportSize: () => ({ width: this.viewportW, height: this.viewportH }),
+      getViewportSize: () => {
+        this.viewportSizeScratch.width = this.viewportW;
+        this.viewportSizeScratch.height = this.viewportH;
+        return this.viewportSizeScratch;
+      },
       onAssetReady: (phoneRoot) => {
         if (this.disposed) return;
         void warmUpObjectShadersAndTextures(
@@ -749,6 +766,42 @@ export class BedroomSceneController implements BedroomSceneHandle {
         );
       },
     });
+  }
+
+  private armStage2OnFirstInteraction() {
+    if (this.disposed || this.stage2InteractionTriggered || this.removeStage2InteractionListeners) {
+      return;
+    }
+
+    const cleanup = () => {
+      window.removeEventListener('pointerdown', onFirstInteraction);
+      window.removeEventListener('keydown', onFirstInteraction);
+      window.removeEventListener('touchstart', onFirstInteraction);
+      this.removeStage2InteractionListeners = null;
+    };
+
+    const onFirstInteraction = () => {
+      if (this.disposed || this.stage2InteractionTriggered) return;
+      this.stage2InteractionTriggered = true;
+      cleanup();
+
+      // Stream Stage 2 off-screen assets (Contacts phone sleeve & Explore 1.99 MB avatar)
+      // strictly after first user interaction so initial mobile load stays lightweight.
+      void preloadStartupAssets(
+        () => undefined,
+        this.preloadAbort.signal,
+        SECONDARY_PRELOAD_ASSETS,
+      ).then(() => {
+        if (!this.disposed) {
+          this.streamSecondaryProps();
+        }
+      });
+    };
+
+    this.removeStage2InteractionListeners = cleanup;
+    window.addEventListener('pointerdown', onFirstInteraction, { passive: true, once: true });
+    window.addEventListener('keydown', onFirstInteraction, { passive: true, once: true });
+    window.addEventListener('touchstart', onFirstInteraction, { passive: true, once: true });
   }
 
   private streamSecondaryProps() {
@@ -784,12 +837,12 @@ export class BedroomSceneController implements BedroomSceneHandle {
     };
 
     // Pre-initialize & warm off-screen interactive Contacts smartphone rig cleanly in background
-    scheduleIdleStep(180, () => {
+    scheduleIdleStep(220, () => {
       this.ensurePhoneRig();
     });
 
     // Preload off-screen Explore avatar GLB + SkinnedMesh shaders cleanly in background
-    scheduleIdleStep(420, () => {
+    scheduleIdleStep(650, () => {
       this.exploreCtrl?.preload();
     });
   }
@@ -826,13 +879,6 @@ export class BedroomSceneController implements BedroomSceneHandle {
       );
 
       if (this.disposed) return;
-
-      // Quietly prefetch Stage 2 prop bytes over the network into THREE.Cache while Stage 1 assembles (pure I/O)
-      void preloadStartupAssets(
-        () => undefined,
-        this.preloadAbort.signal,
-        SECONDARY_PRELOAD_ASSETS,
-      );
 
       emitMonotonicProgress(74, 'Parsing bedroom architecture...');
       await yieldToMain();
@@ -1356,6 +1402,9 @@ export class BedroomSceneController implements BedroomSceneHandle {
           }
         }
 
+        // Hold a sentinel item in rigManager across async yields so onLoad waits until all Stage 1 rigs register
+        rigManager.itemStart('stage1_rigs');
+
         // Build Cozy Kotatsu centerpiece including teacup + steam wisps before initial reveal
         this.kotatsuRig = createCozyKotatsuRig({
           scene: this.scene,
@@ -1386,6 +1435,9 @@ export class BedroomSceneController implements BedroomSceneHandle {
           loadingManager: rigManager,
         });
 
+        await yieldToMain();
+        if (this.disposed) return;
+
         // Mount corner furniture & entryway slippers immediately in Stage 1
         this.cornerPropsRig = createCornerPropsRig({
           roomRoot,
@@ -1408,6 +1460,9 @@ export class BedroomSceneController implements BedroomSceneHandle {
           onAssetLoaded: () => this.markSceneDirty(true),
           loadingManager: rigManager,
         });
+
+        await yieldToMain();
+        if (this.disposed) return;
 
         this.wallFramesRig = createWallFramesRig({
           roomRoot,
@@ -1745,6 +1800,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
         });
 
         rigsConstructed = true;
+        rigManager.itemEnd('stage1_rigs');
         tryFinalize();
 
         // Safety guard: if an optional Stage 1 rig stalls, still reveal cleanly
@@ -2574,8 +2630,8 @@ export class BedroomSceneController implements BedroomSceneHandle {
         this.scene,
         this.camera,
         forceDynamicMirror,
-        () => this.exploreCtrl?.onBeforeMirrorRender(),
-        () => this.exploreCtrl?.onAfterMirrorRender(),
+        this.handleBeforeMirrorRender,
+        this.handleAfterMirrorRender,
       );
     } catch (e) {
       console.error('Mirror render error:', e);
@@ -2911,7 +2967,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
     window.clearTimeout(this.introRevealSafetyTimerId);
     this.introRevealSafetyTimerId = 0;
     this.markSceneDirty();
-    this.streamSecondaryProps();
+    this.armStage2OnFirstInteraction();
   }
 
   setExploreMode(enable: boolean, skipReturnFly = false) {
@@ -2990,6 +3046,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
   dispose() {
     this.disposed = true;
     this.preloadAbort.abort();
+    this.removeStage2InteractionListeners?.();
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.timerId);
     window.clearTimeout(this.avatarPreloadTimerId);

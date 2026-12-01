@@ -357,6 +357,21 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
     isAnyMirrorInFrustum(camera: THREE.PerspectiveCamera): boolean {
       if (planarMirrors.length === 0) return false;
       camera.updateMatrixWorld();
+      if (
+        culledPoseValid &&
+        matchesCachedCamera(camera, lastCulledCamMatrixElements, lastCulledCamFov, 1e-5)
+      ) {
+        return false;
+      }
+      if (
+        mirrorCacheValid &&
+        matchesCachedCamera(camera, lastCamMatrixElements, lastCamFov, 1e-5)
+      ) {
+        for (let i = 0; i < planarMirrors.length; i++) {
+          if (!planarMirrors[i].wasCulled) return true;
+        }
+        return false;
+      }
       _mCamPos.setFromMatrixPosition(camera.matrixWorld);
       _mProjScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       _mFrustum.setFromProjectionMatrix(_mProjScreen);

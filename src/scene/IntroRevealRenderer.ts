@@ -621,7 +621,7 @@ export function createIntroRevealRenderer(
       mouseY,
     );
 
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    // Fullscreen triangle overwrites 100% of pixels with blending disabled; no clear needed.
     gl.useProgram(program);
     gl.uniform1f(uProgress, progress);
     gl.uniform1f(uTime, time);

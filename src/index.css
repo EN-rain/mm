@@ -143,10 +143,6 @@ canvas {
   font-family: "Space Grotesk", sans-serif;
 }
 
-.hud-font-jp {
-  font-family: "M PLUS Rounded 1c", sans-serif;
-}
-
 .hud-font-mono {
   font-family: "JetBrains Mono", monospace;
 }
@@ -338,16 +334,13 @@ canvas {
 @keyframes visitorDigitEnterUp {
   0% {
     opacity: 0;
-    color: #a63a50;
     transform: translate3d(0, 110%, 0);
   }
   65% {
     opacity: 1;
-    color: #a63a50;
   }
   100% {
     opacity: 1;
-    color: #4a1c2d;
     transform: translate3d(0, 0%, 0);
   }
 }

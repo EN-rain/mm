@@ -13,6 +13,12 @@ import type {
   SceneCallbacks,
 } from '../types/scene';
 import { DESKTOP_APPS, type DesktopAppId } from './desktop/types';
+import { STARTUP_PRELOAD_ASSETS } from '../scene/assetPreloader';
+import { selectDeferredPrefetchEntries } from '../scene/postProcessMath';
+
+const STARTUP_PRELOAD_URLS: ReadonlySet<string> = new Set(
+  STARTUP_PRELOAD_ASSETS.map((asset) => asset.url),
+);
 
 export type ResourcePriorityTier = 'high' | 'medium' | 'low';
 
@@ -149,10 +155,14 @@ export const BEDROOM_RESOURCE_PRIORITY_MAP: readonly ResourcePriorityEntry[] = [
   },
 ];
 
-function injectPreloadLinks(entries: readonly ResourcePriorityEntry[]): HTMLLinkElement[] {
+function injectDeferredPrefetchLinks(
+  entries: readonly ResourcePriorityEntry[],
+): HTMLLinkElement[] {
   if (typeof document === 'undefined' || !document.head) return [];
   const existingHrefs = new Set<string>();
-  const existingLinks = document.head.querySelectorAll<HTMLLinkElement>('link[rel="preload"]');
+  const existingLinks = document.head.querySelectorAll<HTMLLinkElement>(
+    'link[rel="prefetch"], link[rel="preload"]',
+  );
   existingLinks.forEach((link) => {
     const rawHref = link.getAttribute('href');
     if (rawHref) existingHrefs.add(rawHref);
@@ -172,12 +182,10 @@ function injectPreloadLinks(entries: readonly ResourcePriorityEntry[]): HTMLLink
     }
 
     const link = document.createElement('link');
-    link.rel = 'preload';
+    link.rel = 'prefetch';
     link.as = entry.as;
     link.href = entry.href;
-    link.type = entry.mimeType;
-    link.setAttribute('fetchpriority', entry.fetchPriority);
-    link.dataset.bedroomPreload = entry.priority;
+    link.dataset.bedroomPrefetch = entry.priority;
     link.dataset.resourceCategory = entry.category;
     document.head.appendChild(link);
     existingHrefs.add(entry.href);
@@ -249,22 +257,23 @@ export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasPr
       onPerfUpdate: props.onPerfUpdate,
     };
 
-    // Synchronously inject high-priority <link rel="preload"> tags when entering loading state
-    // before the WebGL engine initializes, and defer medium/low tags until idle post-reveal
-    // so secondary gallery certificates do not compete with core GLBs for browser sockets.
+    // Defer non-critical diary photos, certificates, and desktop app icons until after
+    // the intro reveal completes AND the user first interacts with the page. Using
+    // <link rel="prefetch"> avoids startup socket contention with Stage 1 core GLBs,
+    // prevents bloating initial payload, and eliminates Chrome unused-preload warnings.
     useLayoutEffect(() => {
-      if (isLoading) {
-        const highPriority = BEDROOM_RESOURCE_PRIORITY_MAP.filter((e) => e.priority === 'high');
-        injectPreloadLinks(highPriority);
+      if (isLoading || !isRevealed) {
         return;
       }
 
-      if (!isRevealed) {
-        return;
-      }
+      const deferredEntries = selectDeferredPrefetchEntries(
+        BEDROOM_RESOURCE_PRIORITY_MAP,
+        STARTUP_PRELOAD_URLS,
+      );
+      if (deferredEntries.length === 0) return;
 
-      const secondary = BEDROOM_RESOURCE_PRIORITY_MAP.filter((e) => e.priority !== 'high');
       let cancelled = false;
+      let triggered = false;
       let timerId = 0;
       let idleId = 0;
       const win = window as Window & {
@@ -272,22 +281,38 @@ export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasPr
         cancelIdleCallback?: (id: number) => void;
       };
 
-      const injectSecondary = () => {
+      const runPrefetch = () => {
         if (cancelled) return;
-        injectPreloadLinks(secondary);
+        injectDeferredPrefetchLinks(deferredEntries);
       };
 
-      timerId = window.setTimeout(() => {
-        if (cancelled) return;
-        if (typeof win.requestIdleCallback === 'function') {
-          idleId = win.requestIdleCallback(injectSecondary, { timeout: 2000 });
-        } else {
-          injectSecondary();
-        }
-      }, 900);
+      const removeListeners = () => {
+        window.removeEventListener('pointerdown', onFirstInteraction);
+        window.removeEventListener('keydown', onFirstInteraction);
+        window.removeEventListener('touchstart', onFirstInteraction);
+      };
+
+      const onFirstInteraction = () => {
+        if (cancelled || triggered) return;
+        triggered = true;
+        removeListeners();
+        timerId = window.setTimeout(() => {
+          if (cancelled) return;
+          if (typeof win.requestIdleCallback === 'function') {
+            idleId = win.requestIdleCallback(runPrefetch, { timeout: 2500 });
+          } else {
+            runPrefetch();
+          }
+        }, 650);
+      };
+
+      window.addEventListener('pointerdown', onFirstInteraction, { passive: true, once: true });
+      window.addEventListener('keydown', onFirstInteraction, { passive: true, once: true });
+      window.addEventListener('touchstart', onFirstInteraction, { passive: true, once: true });
 
       return () => {
         cancelled = true;
+        removeListeners();
         window.clearTimeout(timerId);
         if (idleId !== 0) win.cancelIdleCallback?.(idleId);
       };

@@ -182,10 +182,12 @@ export function App() {
     };
   }, []);
 
-  // Idle-prefetch and pre-mount Works overlay / Explore joystick cleanly AFTER the intro reveal finishes
+  // Idle-prefetch and pre-mount Works overlay / Explore joystick cleanly AFTER the intro
+  // reveal finishes AND the user first interacts, avoiding off-screen JS/image work during initial load.
   useEffect(() => {
     if (!isLoaded || !isRevealComplete) return;
     let cancelled = false;
+    let triggered = false;
     let delayId = 0;
     let idleId = 0;
     let mountTimerId = 0;
@@ -223,17 +225,33 @@ export function App() {
       }
     };
 
-    delayId = window.setTimeout(() => {
-      if (cancelled) return;
-      if (typeof w.requestIdleCallback === 'function') {
-        idleId = w.requestIdleCallback(prefetch, { timeout: 900 });
-      } else {
-        prefetch();
-      }
-    }, 450);
+    const removeListeners = () => {
+      window.removeEventListener('pointerdown', onFirstInteraction);
+      window.removeEventListener('keydown', onFirstInteraction);
+      window.removeEventListener('touchstart', onFirstInteraction);
+    };
+
+    const onFirstInteraction = () => {
+      if (cancelled || triggered) return;
+      triggered = true;
+      removeListeners();
+      delayId = window.setTimeout(() => {
+        if (cancelled) return;
+        if (typeof w.requestIdleCallback === 'function') {
+          idleId = w.requestIdleCallback(prefetch, { timeout: 900 });
+        } else {
+          prefetch();
+        }
+      }, 450);
+    };
+
+    window.addEventListener('pointerdown', onFirstInteraction, { passive: true, once: true });
+    window.addEventListener('keydown', onFirstInteraction, { passive: true, once: true });
+    window.addEventListener('touchstart', onFirstInteraction, { passive: true, once: true });
 
     return () => {
       cancelled = true;
+      removeListeners();
       window.clearTimeout(delayId);
       window.clearTimeout(mountTimerId);
       if (idleId !== 0) w.cancelIdleCallback?.(idleId);

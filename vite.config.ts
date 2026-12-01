@@ -12,6 +12,30 @@ const gzipAsync = promisify(gzip);
 
 const COMPRESSIBLE_EXT_RE = /\.(?:html|js|css|svg|json|xml|txt|glb|gltf)$/i;
 const MIN_COMPRESS_BYTES = 1024;
+const BUILT_CSS_LINK_RE = /<link\s+rel="stylesheet"([^>]*)\shref="(\/assets\/[^"]+\.css)"([^>]*)>/g;
+
+/**
+ * Converts Vite's built main stylesheet <link rel="stylesheet"> into a non-blocking
+ * preload + onload swap (with <noscript> fallback). The initial blush loading screen
+ * and base layout reset are inlined in index.html, so first paint renders immediately
+ * without waiting on Tailwind CSS over slow mobile networks.
+ */
+function deferMainStylesheetPlugin(): Plugin {
+  return {
+    name: 'defer-main-stylesheet',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html) {
+        return html.replace(
+          BUILT_CSS_LINK_RE,
+          (_match, before: string, href: string, after: string) =>
+            `<link rel="preload" as="style"${before} href="${href}"${after} onload="this.onload=null;this.rel='stylesheet'"><noscript><link rel="stylesheet"${before} href="${href}"${after}></noscript>`,
+        );
+      },
+    },
+  };
+}
 
 function prerenderSeoRoutesPlugin(): Plugin {
   let outDir = 'dist';
@@ -94,7 +118,13 @@ function precompressAssetsPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), prerenderSeoRoutesPlugin(), precompressAssetsPlugin()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    deferMainStylesheetPlugin(),
+    prerenderSeoRoutesPlugin(),
+    precompressAssetsPlugin(),
+  ],
   resolve: {
     dedupe: [
       'react',
