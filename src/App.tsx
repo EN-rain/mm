@@ -9,6 +9,7 @@ import { VisitorCounterHud } from './components/VisitorCounterHud';
 import { useIsMobileViewport } from './hooks/useIsMobileViewport';
 import { DESKTOP_APPS, isLandscapeGameApp, type DesktopAppId } from './components/desktop/types';
 import { APP_HOME_CONTENT } from './components/desktop/appHomeData';
+import { retryDynamicImport } from './utils/chunkRecovery';
 import { applySeoToDocument } from './seo/headManager';
 import {
   getProjectRoutePath,
@@ -16,13 +17,16 @@ import {
   parseProjectIdFromPath,
 } from './seo/routes';
 
-const loadBedroomCanvas = () => import('./components/BedroomCanvas');
+const loadBedroomCanvas = () => retryDynamicImport(() => import('./components/BedroomCanvas'));
 const BedroomCanvas = lazy(() =>
   loadBedroomCanvas().then((m) => ({ default: m.BedroomCanvas })),
 );
-const loadDesktopMonitorOverlay = () => import('./components/DesktopMonitorOverlay');
-const loadMobileProjectPage = () => import('./components/MobileProjectPage');
-const loadMobileExploreJoystick = () => import('./components/MobileExploreJoystick');
+const loadDesktopMonitorOverlay = () =>
+  retryDynamicImport(() => import('./components/DesktopMonitorOverlay'));
+const loadMobileProjectPage = () =>
+  retryDynamicImport(() => import('./components/MobileProjectPage'));
+const loadMobileExploreJoystick = () =>
+  retryDynamicImport(() => import('./components/MobileExploreJoystick'));
 const DesktopMonitorOverlay = lazy(() =>
   loadDesktopMonitorOverlay().then((m) => ({ default: m.DesktopMonitorOverlay })),
 );
@@ -30,10 +34,12 @@ const MobileProjectPage = lazy(() =>
   loadMobileProjectPage().then((m) => ({ default: m.MobileProjectPage })),
 );
 const ContactsModal = lazy(() =>
-  import('./components/ContactsModal').then((m) => ({ default: m.ContactsModal })),
+  retryDynamicImport(() => import('./components/ContactsModal')).then((m) => ({
+    default: m.ContactsModal,
+  })),
 );
 const CertificateLightboxModal = lazy(() =>
-  import('./components/CertificateLightboxModal').then((m) => ({
+  retryDynamicImport(() => import('./components/CertificateLightboxModal')).then((m) => ({
     default: m.CertificateLightboxModal,
   })),
 );

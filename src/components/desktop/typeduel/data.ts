@@ -262,7 +262,7 @@ export function mutateSentenceErosion(sentence: string, typedLength: number): st
 /** Exact sprite-sheet geometries extracted from TypeDuel player.tscn & animation_controller.gd */
 export const ANIM_SHEETS: Record<AnimName, AnimSheetDef> = {
   idle: {
-    src: '/assets/typeduel/character-idle.png',
+    src: '/assets/typeduel/character-idle.webp',
     frameWidth: 75,
     frameHeight: 75,
     frameCount: 2,
@@ -284,7 +284,7 @@ export const ANIM_SHEETS: Record<AnimName, AnimSheetDef> = {
     stepToTarget: false,
   },
   death: {
-    src: '/assets/typeduel/character-death.png',
+    src: '/assets/typeduel/character-death.webp',
     frameWidth: 75,
     frameHeight: 75,
     frameCount: 5,
@@ -306,7 +306,7 @@ export const ANIM_SHEETS: Record<AnimName, AnimSheetDef> = {
     stepToTarget: false,
   },
   soulbreak: {
-    src: '/assets/typeduel/character-soulbreak.png',
+    src: '/assets/typeduel/character-soulbreak.webp',
     frameWidth: 100,
     frameHeight: 100,
     frameCount: 6,

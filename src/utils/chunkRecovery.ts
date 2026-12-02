@@ -51,3 +51,81 @@ export function tryRecoverFromChunkMismatch(error: unknown): boolean {
     return false;
   }
 }
+
+export function extractSameOriginModuleUrl(error: unknown, origin: string): string | null {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : '';
+  if (!message) return null;
+
+  const match = message.match(
+    /(?:failed to fetch dynamically imported module|importing a module script failed)\s*:\s*([^\s'"]+)/i,
+  );
+  const rawUrl = match?.[1];
+  if (!rawUrl) return null;
+
+  try {
+    const parsed = new URL(rawUrl, origin);
+    if (parsed.origin !== origin) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+export function appendImportRetryParam(moduleUrl: string, attempt: number): string {
+  try {
+    const parsed = new URL(moduleUrl);
+    parsed.searchParams.set('import_retry', String(attempt));
+    return parsed.href;
+  } catch {
+    const sep = moduleUrl.includes('?') ? '&' : '?';
+    return `${moduleUrl}${sep}import_retry=${attempt}`;
+  }
+}
+
+export interface RetryDynamicImportOptions<T> {
+  maxRetries?: number;
+  baseDelayMs?: number;
+  wait?: (ms: number) => Promise<void>;
+  importUrl?: (url: string) => Promise<T>;
+}
+
+export async function retryDynamicImport<T>(
+  importer: () => Promise<T>,
+  options: RetryDynamicImportOptions<T> = {},
+): Promise<T> {
+  const {
+    maxRetries = 2,
+    baseDelayMs = 220,
+    wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    importUrl = (url: string) => import(/* @vite-ignore */ url) as Promise<T>,
+  } = options;
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      if (attempt > 0 && lastError) {
+        const origin =
+          typeof window !== 'undefined' && window.location?.origin
+            ? window.location.origin
+            : '';
+        const moduleUrl = origin ? extractSameOriginModuleUrl(lastError, origin) : null;
+        if (moduleUrl) {
+          return await importUrl(appendImportRetryParam(moduleUrl, attempt));
+        }
+      }
+      return await importer();
+    } catch (err) {
+      lastError = err;
+      if (!isRecoverableChunkOrHookError(err) || attempt >= maxRetries) {
+        throw err;
+      }
+      await wait(baseDelayMs * (attempt + 1));
+    }
+  }
+  throw lastError;
+}

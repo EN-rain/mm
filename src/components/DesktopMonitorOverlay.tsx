@@ -20,6 +20,7 @@ import {
   MONITOR_VIRTUAL_H,
   MONITOR_VIRTUAL_W,
 } from '../scene/desktopLayout';
+import { retryDynamicImport } from '../utils/chunkRecovery';
 import { DESKTOP_APPS, type DesktopAppId, type DesktopAppMeta } from './desktop/types';
 import { AppHomeView } from './desktop/AppHomeView';
 import { DesktopMusicWidget } from './desktop/DesktopMusicWidget';
@@ -30,16 +31,24 @@ import {
 } from './desktop/appHomeData';
 
 const PocketTradeApp = lazy(() =>
-  import('./desktop/PocketTradeApp').then((m) => ({ default: m.PocketTradeApp })),
+  retryDynamicImport(() => import('./desktop/PocketTradeApp')).then((m) => ({
+    default: m.PocketTradeApp,
+  })),
 );
 const StudentFlowApp = lazy(() =>
-  import('./desktop/StudentFlowApp').then((m) => ({ default: m.StudentFlowApp })),
+  retryDynamicImport(() => import('./desktop/StudentFlowApp')).then((m) => ({
+    default: m.StudentFlowApp,
+  })),
 );
 const ChemQuestApp = lazy(() =>
-  import('./desktop/ChemQuestApp').then((m) => ({ default: m.ChemQuestApp })),
+  retryDynamicImport(() => import('./desktop/ChemQuestApp')).then((m) => ({
+    default: m.ChemQuestApp,
+  })),
 );
 const TypeDuelApp = lazy(() =>
-  import('./desktop/TypeDuelApp').then((m) => ({ default: m.TypeDuelApp })),
+  retryDynamicImport(() => import('./desktop/TypeDuelApp')).then((m) => ({
+    default: m.TypeDuelApp,
+  })),
 );
 
 const prewarmedOverlayImages: HTMLImageElement[] = [];

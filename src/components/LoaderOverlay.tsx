@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { IntroRevealRenderer } from '../scene/IntroRevealRenderer';
+import { computePictureFrameDomState } from '../scene/revealPresets';
 import { LoaderDoodles } from './LoaderDoodles';
 
 interface LoaderOverlayProps {
@@ -13,6 +14,7 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
   const clamped = Math.max(0, Math.min(100, Math.floor(progress)));
   const loadingRef = useRef<HTMLDivElement | null>(null);
   const loadingUiRef = useRef<HTMLDivElement | null>(null);
+  const loadingCardRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<IntroRevealRenderer | null>(null);
   const revealProgressRef = useRef(0);
@@ -97,13 +99,14 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
     };
   }, [unmounted, shouldWarmReveal]);
 
-  // Run the custom WebGL2 cel-ink chamfer iris & halftone reveal when loading completes
+  // Run the custom WebGL2 Wax-Sealed Envelope & Polaroid Frame Rise reveal when loading completes
   useEffect(() => {
     if (!hidden || unmounted || hasStartedRevealRef.current) return;
     if (!rendererReady && !rendererFailed) return;
 
     const loadingEl = loadingRef.current;
     const loadingUi = loadingUiRef.current;
+    const loadingCard = loadingCardRef.current;
     if (!loadingEl || !loadingUi) return;
 
     hasStartedRevealRef.current = true;
@@ -117,56 +120,72 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
     let teardownTimer = 0;
     let rafId = 0;
 
+    const applyDomState = (t: number) => {
+      const aspect =
+        renderer?.getAspect() ??
+        Math.max(window.innerWidth, 1) / Math.max(window.innerHeight, 1);
+      const mouse = renderer?.getMouse() ?? { x: 0.5, y: 0.5 };
+      const domState = computePictureFrameDomState(t, aspect, mouse.x, mouse.y);
+
+      const uiStyle = loadingUi.style as CSSStyleDeclaration & { webkitClipPath?: string };
+      uiStyle.clipPath = domState.clipPath;
+      uiStyle.webkitClipPath = domState.clipPath;
+
+      if (homeEl) {
+        homeEl.style.transform = domState.sceneTransform === 'none' ? '' : domState.sceneTransform;
+      }
+    };
+
     if (homeEl) {
       homeEl.style.willChange = 'transform';
       homeEl.style.transformOrigin = 'center center';
-      homeEl.style.transform = 'scale3d(1.06, 1.06, 1)';
     }
 
     if (renderer) {
-      // Short crisp beat after 100%, then anime wind-swept cel-parting & 3D sakura storm
+      // Short crisp beat after 100%, then the Wax-Sealed Envelope slides up, opens,
+      // lifts the Polaroid frame containing the 3D bedroom, and zooms to fullscreen
       holdTimer = window.setTimeout(() => {
         if (cancelled) return;
 
-        // Switch container background to transparent so the premultiplied-alpha
-        // wind-parting & 3D sakura canvas opens cleanly over the live 3D bedroom
         setIsRevealing(true);
         loadingEl.style.background = 'transparent';
         loadingEl.style.pointerEvents = 'none';
 
-        // Crisp exit for the loading HUD right as the breeze begins to sweep
-        loadingUi.style.transition =
-          'opacity 0.22s ease-out, transform 0.25s cubic-bezier(0.22, 1, 0.36, 1)';
-        loadingUi.style.opacity = '0';
-        loadingUi.style.transform = 'scale3d(0.96, 0.96, 1)';
+        // Crisp fade for the centered LOADING card as the envelope slides up over the blush backdrop
+        if (loadingCard) {
+          loadingCard.style.transition =
+            'opacity 0.24s ease-out, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
+          loadingCard.style.opacity = '0';
+          loadingCard.style.transform = 'scale3d(0.95, 0.95, 1)';
+        }
 
         let shaderTime = 0;
-        const REVEAL_MS = 1850;
+        let revealElapsedMs = 0;
+        const REVEAL_MS = 2350;
         const revealStart = performance.now();
         let prevNow = revealStart;
 
         revealProgressRef.current = 0;
         revealTimeRef.current = 0;
         renderer.resize();
+        applyDomState(0);
         renderer.draw(0, 0);
 
         const frame = (now: number) => {
           if (cancelled) return;
-          const dtSec = Math.min(0.05, Math.max(0.004, (now - prevNow) / 1000));
+          const rawDeltaMs = Math.max(4, now - prevNow);
+          const dtMs = Math.min(55, rawDeltaMs);
           prevNow = now;
+          const dtSec = dtMs / 1000;
           shaderTime += dtSec;
+          revealElapsedMs += dtMs;
 
-          const t = Math.min(1, Math.max(0, (now - revealStart) / REVEAL_MS));
-          const eased = 1 - Math.pow(1 - t, 3); // power3.out room settle
+          const t = Math.min(1, Math.max(0, revealElapsedMs / REVEAL_MS));
 
           revealProgressRef.current = t;
           revealTimeRef.current = shaderTime;
+          applyDomState(t);
           renderer.draw(t, shaderTime);
-
-          if (homeEl) {
-            const s = 1.06 - 0.06 * eased;
-            homeEl.style.transform = `scale3d(${s}, ${s}, 1)`;
-          }
 
           if (t < 1) {
             if (renderer.isSoftwareGl) {
@@ -181,6 +200,9 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
           } else {
             completed = true;
             loadingEl.style.display = 'none';
+            const uiStyle = loadingUi.style as CSSStyleDeclaration & { webkitClipPath?: string };
+            uiStyle.clipPath = '';
+            uiStyle.webkitClipPath = '';
             if (homeEl) {
               homeEl.style.transform = '';
               homeEl.style.transformOrigin = '';
@@ -233,6 +255,9 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
       if (!completed) {
         hasStartedRevealRef.current = false;
       }
+      const uiStyle = loadingUi.style as CSSStyleDeclaration & { webkitClipPath?: string };
+      uiStyle.clipPath = '';
+      uiStyle.webkitClipPath = '';
       if (homeEl) {
         homeEl.style.transform = '';
         homeEl.style.transformOrigin = '';
@@ -254,22 +279,23 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
         isRevealing ? 'bg-transparent' : 'bg-[#f6d8e2]'
       } ${hidden ? 'pointer-events-none' : 'pointer-events-auto'}`}
     >
-      <canvas
-        id="reveal-canvas"
-        ref={canvasRef}
-        className="pointer-events-none absolute inset-0 block h-full w-full"
-      />
-
       <div
         id="loading-ui"
         ref={loadingUiRef}
-        className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center overflow-hidden px-7"
+        className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center overflow-hidden px-7"
+        style={{
+          background:
+            'radial-gradient(ellipse at 18% 15%, #ffeff1 0%, #f6d8e2 56%, #edd0dc 100%)',
+        }}
       >
         {/* Randomly scattered full-screen studio & 3D-room sketchbook doodles */}
         <LoaderDoodles />
 
         {/* Centered clean LOADING + numeric progress + chamfered progress blade */}
-        <div className="relative z-10 flex w-[min(460px,calc(100vw-56px))] flex-col items-center">
+        <div
+          ref={loadingCardRef}
+          className="relative z-10 flex w-[min(460px,calc(100vw-56px))] flex-col items-center"
+        >
           {/* Header row: LOADING title + crisp numeric progress */}
           <div className="flex w-full items-baseline justify-between gap-4">
             <span className="hud-font-display text-[clamp(22px,3.2vw,34px)] leading-none font-bold tracking-[0.2em] text-[#5a3454]">
@@ -366,6 +392,12 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
           </div>
         </div>
       </div>
+
+      <canvas
+        id="reveal-canvas"
+        ref={canvasRef}
+        className="pointer-events-none absolute inset-0 z-20 block h-full w-full"
+      />
     </div>
   );
 }

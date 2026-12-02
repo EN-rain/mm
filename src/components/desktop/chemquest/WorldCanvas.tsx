@@ -434,7 +434,7 @@ export function WorldCanvas({
       const extraPromises = [
         loadImage('/assets/chemquest/player-idle.png'),
         loadImage('/assets/chemquest/player-walk.png'),
-        loadImage('/assets/chemquest/world/player-run.png'),
+        loadImage('/assets/chemquest/world/player-run.webp'),
         loadImage('/assets/chemquest/wiz-idle.png'),
         loadImage('/assets/chemquest/world/interact.png'),
         loadImage('/assets/chemquest/world/up.png'),
@@ -924,7 +924,7 @@ export function WorldCanvas({
           // 2. Draw Player Sprite (exact character.tscn: scale 2.2 on 64x64 = 140.8px, offset (1, -10))
           const idleImg = imageMap.get('/assets/chemquest/player-idle.png');
           const walkImg = imageMap.get('/assets/chemquest/player-walk.png');
-          const runImg = imageMap.get('/assets/chemquest/world/player-run.png');
+          const runImg = imageMap.get('/assets/chemquest/world/player-run.webp');
 
           const activeSheet = !p.moving
             ? idleImg

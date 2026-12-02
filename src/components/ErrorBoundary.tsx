@@ -25,6 +25,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    if (tryRecoverFromChunkMismatch(error)) {
+      return;
+    }
     console.error('Portfolio ErrorBoundary caught an error:', error, info.componentStack);
     tryRecoverFromChunkMismatch(error);
   }

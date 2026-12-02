@@ -8,7 +8,9 @@
     "start": "node server.ts",
     "build": "vite build",
     "preview": "vite preview --port=3000 --host=0.0.0.0",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "vitest run",
+    "convert:webp": "tsx scripts/convert-png-to-webp.ts"
   },
   "dependencies": {
     "@types/express": "^5.0.6",
@@ -22,12 +24,16 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.4",
+    "@testing-library/react": "^16.3.3",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/three": "^0.175.0",
     "@vitejs/plugin-react": "^4.4.1",
+    "jsdom": "^31.0.1",
+    "sharp": "^0.35.6",
     "tailwindcss": "^4.1.4",
     "typescript": "^5.8.3",
-    "vite": "^6.3.5"
+    "vite": "^6.3.5",
+    "vitest": "^5.1.2"
   }
 }

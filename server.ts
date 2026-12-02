@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
+import { createVisitorStore } from './api/_visitorStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,46 +41,11 @@ const RATE_WINDOW_MS = 10 * 60 * 1000;
 const RATE_MAX_REQUESTS = 5;
 const rateBuckets = new Map<string, number[]>();
 
-// Visitor counter seeded at 2545 so the first recorded visit shows 2,546 visitors
-const VISITOR_SEED = 2545;
-const VISITOR_DATA_DIR = path.resolve(__dirname, '.data');
-const VISITOR_FILE_PATH = path.resolve(VISITOR_DATA_DIR, 'visitors.json');
-let visitorCountCache: number | null = null;
-let visitorWriteQueue: Promise<void> = Promise.resolve();
-
-async function loadVisitorCount(): Promise<number> {
-  if (visitorCountCache !== null) return visitorCountCache;
-  try {
-    const raw = await fs.readFile(VISITOR_FILE_PATH, 'utf8');
-    const parsed = JSON.parse(raw) as { count?: unknown };
-    const count =
-      typeof parsed?.count === 'number' && Number.isFinite(parsed.count) && parsed.count >= VISITOR_SEED
-        ? Math.floor(parsed.count)
-        : VISITOR_SEED;
-    visitorCountCache = count;
-    return count;
-  } catch {
-    visitorCountCache = VISITOR_SEED;
-    return VISITOR_SEED;
-  }
-}
-
-async function incrementVisitorCount(): Promise<number> {
-  let nextCount = VISITOR_SEED + 1;
-  visitorWriteQueue = visitorWriteQueue.then(async () => {
-    const current = await loadVisitorCount();
-    nextCount = current + 1;
-    visitorCountCache = nextCount;
-    try {
-      await fs.mkdir(VISITOR_DATA_DIR, { recursive: true });
-      await fs.writeFile(VISITOR_FILE_PATH, JSON.stringify({ count: nextCount }), 'utf8');
-    } catch {
-      // Keep updated in-memory count even if ephemeral disk is read-only
-    }
-  });
-  await visitorWriteQueue;
-  return nextCount;
-}
+// Visitor counter seeded at 2545 (persisted via Vercel KV / Upstash Redis REST when configured, with local file fallback)
+const visitorStore = createVisitorStore({
+  fallbackFilePath: path.resolve(__dirname, '.data', 'visitors.json'),
+  ensureDir: true,
+});
 
 function parseDiscordWebhookUrl(rawUrl: string): { url: URL | null; reason?: string } {
   let cleaned = rawUrl
@@ -194,13 +160,13 @@ async function startServer() {
   app.use(express.json({ limit: '16kb' }));
 
   app.get('/api/visitors', async (_req: Request, res: Response) => {
-    const count = await loadVisitorCount();
+    const count = await visitorStore.getCount();
     res.setHeader('Cache-Control', 'no-store');
-    res.status(200).json({ count: Math.max(VISITOR_SEED + 1, count) });
+    res.status(200).json({ count });
   });
 
   app.post('/api/visitors', async (_req: Request, res: Response) => {
-    const count = await incrementVisitorCount();
+    const count = await visitorStore.incrementCount();
     res.setHeader('Cache-Control', 'no-store');
     res.status(200).json({ count });
   });

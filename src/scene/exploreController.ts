@@ -1920,26 +1920,7 @@ export function createExploreController(opts: ExploreControllerOptions): Explore
         camera.position.lerpVectors(exploreEnterFly.fromPos, exploreEnterFly.toPos, e);
         camera.quaternion.slerpQuaternions(exploreEnterFly.fromQuat, exploreEnterFly.toQuat, e);
 
-        const bodyVisible = k > 0.45 && mitaRoot !== null && avatarRenderReady;
-        mitaBodyGroup.visible = bodyVisible;
-        if (bodyVisible) {
-          const sinY = Math.sin(exploreEnterFly.toYaw);
-          const cosY = Math.cos(exploreEnterFly.toYaw);
-          mitaBodyGroup.position.set(
-            explorePos.x + sinY * BODY_BACK_OFFSET,
-            bedroomFloorY,
-            explorePos.z + cosY * BODY_BACK_OFFSET,
-          );
-          mitaBodyGroup.rotation.y = exploreEnterFly.toYaw + Math.PI;
-          if (headRig?.chest && headRig.hasSavedChestQ) {
-            headRig.chest.quaternion.copy(headRig.savedChestQ);
-          }
-          updateRaidenLocomotion(step, 0, 0, 1, 0, 0);
-          updateHeadRig(step, explorePitch, 0, 0, 0, 0);
-          updateRaidenBraidGravity(0, 0, 0);
-          updateSkirtRig(step, 0, 0, 0, 0, 0);
-          updateBlink(step);
-        }
+        if (mitaBodyGroup.visible) mitaBodyGroup.visible = false;
         if (k >= 1.0) exploreEnterFly = null;
         return;
       }

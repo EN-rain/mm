@@ -1,17 +1,19 @@
 import { useEffect, useState } from 'react';
 import { isMobileCameraViewport, isMobilePhoneLandscape } from '../utils/viewport';
 
-function readIsMobileViewport(): boolean {
+export { isMobileCameraViewport, isMobilePhoneLandscape };
+
+export function readIsMobileViewport(): boolean {
   if (typeof window === 'undefined') return false;
   return isMobileCameraViewport(window.innerWidth, window.innerHeight);
 }
 
-function readIsPortraitViewport(): boolean {
+export function readIsPortraitViewport(): boolean {
   if (typeof window === 'undefined') return false;
   return window.innerHeight > window.innerWidth;
 }
 
-function readIsPhoneLandscape(): boolean {
+export function readIsPhoneLandscape(): boolean {
   if (typeof window === 'undefined') return false;
   const isCoarse =
     typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;

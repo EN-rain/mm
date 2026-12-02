@@ -372,23 +372,6 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     return { map: colorTex, bumpMap: bumpTex };
   }
 
-  function buildHeadbandTexture() {
-    const c = document.createElement('canvas');
-    c.width = 16;
-    c.height = 64;
-    const ctx = c.getContext('2d')!;
-    for (let i = 0; i < 8; i++) {
-      ctx.fillStyle = i % 2 === 0 ? '#a63a50' : '#f3e7d3';
-      ctx.fillRect(0, i * 8, 16, 8);
-    }
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(1, 3);
-    disposableTextures.push(tex);
-    return tex;
-  }
-
   // --- High-DPI Editorial Personal Diary Canvas Texture Builders (768x1020) ---
   const PW = 768;
   const PH = 1020;
@@ -1515,12 +1498,6 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
   });
   matEdge.shadowSide = THREE.FrontSide;
 
-  const matHeadband = new THREE.MeshStandardMaterial({
-    map: buildHeadbandTexture(),
-    roughness: 0.75,
-    metalness: 0.0,
-  });
-
   const matLeftTop = new THREE.MeshStandardMaterial({
     map: paperPlaceholderTex,
     color: 0xffffff,
@@ -1560,7 +1537,6 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     matCover,
     matEndpaper,
     matEdge,
-    matHeadband,
     matLeftTop,
     matRightTop,
     matTurnFront,
@@ -1848,24 +1824,6 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     pos.needsUpdate = true;
     coverGeo.computeVertexNormals();
     coverGeo.computeBoundingSphere();
-  }
-
-  // Woven striped headbands
-  const hbGeo = new THREE.CylinderGeometry(0.0017, 0.0017, 0.0055, 14);
-  hbGeo.rotateX(Math.PI * 0.5);
-  disposableGeometries.push(hbGeo);
-  const hbHead = new THREE.Mesh(hbGeo, matHeadband);
-  const hbTail = new THREE.Mesh(hbGeo, matHeadband);
-  bookGroup.add(hbHead);
-  bookGroup.add(hbTail);
-
-  function updateHeadbands(openAmt: number) {
-    const fr = evalCoverFrame(-SPINE_ARC * 0.5, openAmt, coverFrameScratch);
-    const off = SPINE_T * 0.5 + 0.0011;
-    const hx = fr.cx + fr.nx * off;
-    const hy = fr.cy + fr.ny * off;
-    hbHead.position.set(hx, hy, -(PAGE_D * 0.5 - 0.0015));
-    hbTail.position.set(hx, hy, +(PAGE_D * 0.5 - 0.0015));
   }
 
   // 2. Sculpted multi-layer gull-wing page blocks
@@ -2265,7 +2223,6 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
 
   // Initialize closed state immediately
   updateCoverMesh(0.0);
-  updateHeadbands(0.0);
   rightHalf.updateHalf(0.0, INNER_H);
   leftHalf.mesh.visible = false;
   bookGroup.updateMatrixWorld(true);
@@ -2637,7 +2594,6 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
 
       if (needUpdateBlocks) {
         updateCoverMesh(openAmt);
-        updateHeadbands(openAmt);
       }
       if (needUpdateBlocks || turnActive || turnJustEnded) {
         rightHalf.updateHalf(openAmt, hRight);

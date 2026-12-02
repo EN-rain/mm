@@ -134,7 +134,7 @@ test('software WebGL runs with 0ms pacing during interaction and pauses idle boo
     isParallaxSettled: true,
     idleSettledFrames: 1,
   });
-  assert.equal(defaultIdle.shouldRender3D, true);
+  assert.equal(defaultIdle.shouldRender3D, false);
   assert.ok(defaultIdle.softwarePaceMs >= 150);
 });
 

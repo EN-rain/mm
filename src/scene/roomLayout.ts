@@ -1109,6 +1109,8 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
       { kind: 'box', minX: 1.37, maxX: 2.15, minZ: 2.05, maxZ: 2.39 },
       // Cozy Kotatsu floor table & draped blanket footprint (clear of bed rug, wardrobe & vinyl cabinet)
       { kind: 'box', minX: 0.72, maxX: 1.64, minZ: 0.10, maxZ: 1.02 },
+      // Sleek tower fan in the (-X, -Z) room corner beside the computer desk
+      { kind: 'circle', cx: -2.10, cz: -2.12, r: 0.16 },
     ],
     // Open floor beside the Floor Desk, looking toward the Window Desk, Bed, and PC Desk
     localSpawnX: 0.15,

@@ -9,11 +9,12 @@ const DEADZONE = 0.08;
 
 export function MobileExploreJoystick({ onMove }: MobileExploreJoystickProps) {
   const baseRef = useRef<HTMLDivElement | null>(null);
+  const knobRef = useRef<HTMLDivElement | null>(null);
+  const centerRef = useRef<{ cx: number; cy: number } | null>(null);
   const pointerIdRef = useRef<number | null>(null);
   const onMoveRef = useRef(onMove);
   onMoveRef.current = onMove;
 
-  const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
   const [isActive, setIsActive] = useState(false);
 
   useEffect(() => {
@@ -22,15 +23,31 @@ export function MobileExploreJoystick({ onMove }: MobileExploreJoystickProps) {
     };
   }, []);
 
-  const updateStickFromClient = (clientX: number, clientY: number) => {
-    const el = baseRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const cx = rect.left + rect.width * 0.5;
-    const cy = rect.top + rect.height * 0.5;
+  const applyKnobTransform = (x: number, y: number) => {
+    const knobEl = knobRef.current;
+    if (knobEl) {
+      knobEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+    }
+  };
 
-    let dx = clientX - cx;
-    let dy = clientY - cy;
+  const cacheBaseCenter = () => {
+    const el = baseRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    const center = {
+      cx: rect.left + rect.width * 0.5,
+      cy: rect.top + rect.height * 0.5,
+    };
+    centerRef.current = center;
+    return center;
+  };
+
+  const updateStickFromClient = (clientX: number, clientY: number) => {
+    const center = centerRef.current ?? cacheBaseCenter();
+    if (!center) return;
+
+    let dx = clientX - center.cx;
+    let dy = clientY - center.cy;
     const dist = Math.hypot(dx, dy);
 
     if (dist > MAX_RADIUS) {
@@ -39,7 +56,7 @@ export function MobileExploreJoystick({ onMove }: MobileExploreJoystickProps) {
       dy *= scale;
     }
 
-    setKnobOffset({ x: dx, y: dy });
+    applyKnobTransform(dx, dy);
 
     const normMag = Math.min(1, dist / MAX_RADIUS);
     if (normMag < DEADZONE) {
@@ -56,8 +73,9 @@ export function MobileExploreJoystick({ onMove }: MobileExploreJoystickProps) {
 
   const resetStick = () => {
     pointerIdRef.current = null;
+    centerRef.current = null;
     setIsActive(false);
-    setKnobOffset({ x: 0, y: 0 });
+    applyKnobTransform(0, 0);
     onMoveRef.current(0, 0);
   };
 
@@ -66,6 +84,7 @@ export function MobileExploreJoystick({ onMove }: MobileExploreJoystickProps) {
     e.stopPropagation();
     if (pointerIdRef.current !== null) return;
     pointerIdRef.current = e.pointerId;
+    cacheBaseCenter();
     setIsActive(true);
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -107,6 +126,7 @@ export function MobileExploreJoystick({ onMove }: MobileExploreJoystickProps) {
         left: 'max(1.25rem, env(safe-area-inset-left))',
         bottom: 'max(1.75rem, env(safe-area-inset-bottom))',
         touchAction: 'none',
+        contain: 'layout paint style',
       }}
       className="fixed z-30 flex flex-col items-center select-none"
     >
@@ -149,8 +169,10 @@ export function MobileExploreJoystick({ onMove }: MobileExploreJoystickProps) {
 
         {/* Movable thumbstick knob */}
         <div
+          ref={knobRef}
           style={{
-            transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
+            transform: 'translate3d(0px, 0px, 0)',
+            willChange: 'transform',
           }}
           className={`pointer-events-none flex h-[52px] w-[52px] items-center justify-center rounded-full border-2 bg-[#5a3454] shadow-[0_6px_16px_rgba(90,52,84,0.34)] ${
             isActive

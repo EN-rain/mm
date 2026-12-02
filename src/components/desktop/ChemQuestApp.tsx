@@ -34,17 +34,17 @@ type ScreenState =
 
 const PRELOAD_IMAGES = [
   '/assets/chemquest/icon.webp',
-  '/assets/chemquest/mainbgx.png',
+  '/assets/chemquest/mainbgx.webp',
   '/assets/chemquest/linedesign.png',
-  '/assets/chemquest/shadow1.png',
-  '/assets/chemquest/shadow2.png',
-  '/assets/chemquest/chapter1.png',
-  '/assets/chemquest/chapter2.png',
-  '/assets/chemquest/chapter3.png',
+  '/assets/chemquest/shadow1.webp',
+  '/assets/chemquest/shadow2.webp',
+  '/assets/chemquest/chapter1.webp',
+  '/assets/chemquest/chapter2.webp',
+  '/assets/chemquest/chapter3.webp',
   '/assets/chemquest/mask-bar.png',
   '/assets/chemquest/settingsicon.webp',
-  '/assets/chemquest/world/land.png',
-  '/assets/chemquest/world/building1.png',
+  '/assets/chemquest/world/land.webp',
+  '/assets/chemquest/world/building1.webp',
   '/assets/chemquest/world/mapicon.png',
   '/assets/chemquest/world/map.webp',
   '/assets/chemquest/world/up.png',
@@ -53,14 +53,14 @@ const PRELOAD_IMAGES = [
   '/assets/chemquest/world/right.png',
   '/assets/chemquest/world/interact.png',
   '/assets/chemquest/shelf.webp',
-  '/assets/chemquest/book1.png',
-  '/assets/chemquest/book2.png',
-  '/assets/chemquest/book3.png',
+  '/assets/chemquest/book1.webp',
+  '/assets/chemquest/book2.webp',
+  '/assets/chemquest/book3.webp',
   '/assets/chemquest/dropzone.png',
   '/assets/chemquest/TE.webp',
   '/assets/chemquest/mixture-card.png',
   '/assets/chemquest/mixture-box.png',
-  '/assets/chemquest/tut2.png',
+  '/assets/chemquest/tut2.webp',
 ];
 
 const POST_BOOK_FEEDBACK_LINES: Record<ChemLessonMode, string[]> = {
@@ -736,7 +736,7 @@ export function ChemQuestApp() {
               <div className="grid grid-cols-1 items-center gap-4 sm:grid-cols-12">
                 <div className="relative flex flex-col items-center justify-center sm:col-span-5">
                   <img
-                    src="/assets/chemquest/chapter1.png"
+                    src="/assets/chemquest/chapter1.webp"
                     alt="Hometown"
                     className="h-44 w-full rounded-lg border border-white/20 object-cover shadow-lg"
                     style={{ imageRendering: 'pixelated' }}
@@ -790,7 +790,7 @@ export function ChemQuestApp() {
               <div className="grid grid-cols-1 items-center gap-4 sm:grid-cols-12">
                 <div className="flex flex-col items-center justify-center sm:col-span-5">
                   <img
-                    src="/assets/chemquest/tut1.png"
+                    src="/assets/chemquest/tut1.webp"
                     alt="Elements & Compounds Tutorial"
                     className="max-h-48 w-auto rounded border border-white/20 object-contain shadow-xl"
                   />
@@ -843,7 +843,7 @@ export function ChemQuestApp() {
               <div className="grid grid-cols-1 items-center gap-4 sm:grid-cols-12">
                 <div className="flex flex-col items-center justify-center sm:col-span-5">
                   <img
-                    src="/assets/chemquest/tut2.png"
+                    src="/assets/chemquest/tut2.webp"
                     alt="Mixtures Sorting Tutorial"
                     className="max-h-48 w-auto rounded border border-white/20 object-contain shadow-xl"
                   />
@@ -1110,7 +1110,7 @@ export function ChemQuestApp() {
         style={{ fontFamily: '"ChemRoboto", sans-serif' }}
       >
         <img
-          src="/assets/chemquest/mainbgx.png"
+          src="/assets/chemquest/mainbgx.webp"
           alt="ChemQuest Hometown"
           className="absolute inset-0 h-full w-full object-cover opacity-[0.69]"
           style={{ imageRendering: 'pixelated' }}
@@ -1121,12 +1121,12 @@ export function ChemQuestApp() {
           className="pointer-events-none absolute top-1/2 right-0 h-[125%] w-auto -translate-y-1/2 object-cover opacity-60"
         />
         <img
-          src="/assets/chemquest/shadow1.png"
+          src="/assets/chemquest/shadow1.webp"
           alt=""
           className="pointer-events-none absolute inset-0 h-full w-full object-cover"
         />
         <img
-          src="/assets/chemquest/shadow2.png"
+          src="/assets/chemquest/shadow2.webp"
           alt=""
           className="pointer-events-none absolute inset-0 h-full w-full object-cover"
         />
@@ -1185,7 +1185,7 @@ export function ChemQuestApp() {
               className="group relative h-[215px] w-[215px] shrink-0 bg-[#545454] p-[4px] shadow-2xl transition-transform hover:scale-[1.02] sm:h-[255px] sm:w-[255px]"
             >
               <img
-                src="/assets/chemquest/chapter1.png"
+                src="/assets/chemquest/chapter1.webp"
                 alt="Chapter 1: Hometown"
                 className="h-full w-full object-cover"
                 style={{ imageRendering: 'pixelated' }}
@@ -1202,7 +1202,7 @@ export function ChemQuestApp() {
               className="relative h-[215px] w-[215px] shrink-0 bg-[#545454] p-[4px] shadow-2xl sm:h-[255px] sm:w-[255px]"
             >
               <img
-                src="/assets/chemquest/chapter2.png"
+                src="/assets/chemquest/chapter2.webp"
                 alt="Chapter 2: University"
                 className="h-full w-full object-cover brightness-[0.39]"
                 style={{ imageRendering: 'pixelated' }}
@@ -1219,7 +1219,7 @@ export function ChemQuestApp() {
               className="relative h-[215px] w-[215px] shrink-0 bg-[#545454] p-[4px] shadow-2xl sm:h-[255px] sm:w-[255px]"
             >
               <img
-                src="/assets/chemquest/chapter3.png"
+                src="/assets/chemquest/chapter3.webp"
                 alt="Chapter 3: Chem Lab"
                 className="h-full w-full object-cover brightness-[0.39]"
                 style={{ imageRendering: 'pixelated' }}
@@ -1695,13 +1695,13 @@ export function ChemQuestApp() {
       >
         {/* Background: dimmed mainbgx.png + shadow2.png vignette + DarkOverlay (exact settings.tscn) */}
         <img
-          src="/assets/chemquest/mainbgx.png"
+          src="/assets/chemquest/mainbgx.webp"
           alt=""
           className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35 brightness-50"
           style={{ imageRendering: 'pixelated' }}
         />
         <img
-          src="/assets/chemquest/shadow2.png"
+          src="/assets/chemquest/shadow2.webp"
           alt=""
           className="pointer-events-none absolute inset-0 h-full w-full object-cover"
         />
@@ -1852,7 +1852,7 @@ export function ChemQuestApp() {
         style={{ fontFamily: '"ChemRoboto", sans-serif' }}
       >
         <img
-          src="/assets/chemquest/shadow2.png"
+          src="/assets/chemquest/shadow2.webp"
           alt=""
           className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-55"
         />
@@ -1951,13 +1951,13 @@ export function ChemQuestApp() {
         style={{ fontFamily: '"ChemRoboto", sans-serif' }}
       >
         <img
-          src="/assets/chemquest/mainbgx.png"
+          src="/assets/chemquest/mainbgx.webp"
           alt=""
           className="absolute inset-0 h-full w-full object-cover opacity-35"
           style={{ imageRendering: 'pixelated' }}
         />
         <img
-          src="/assets/chemquest/shadow2.png"
+          src="/assets/chemquest/shadow2.webp"
           alt=""
           className="pointer-events-none absolute inset-0 h-full w-full object-cover"
         />
@@ -2061,14 +2061,14 @@ export function ChemQuestApp() {
       >
         {/* Background + DarkOverlay (exact review.tscn: mainbgx.png + rgba(10, 13, 20, 0.88)) */}
         <img
-          src="/assets/chemquest/mainbgx.png"
+          src="/assets/chemquest/mainbgx.webp"
           alt=""
           className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-70"
           style={{ imageRendering: 'pixelated' }}
         />
         <div className="pointer-events-none absolute inset-0 bg-[#0a0d14]/88" />
         <img
-          src="/assets/chemquest/shadow2.png"
+          src="/assets/chemquest/shadow2.webp"
           alt=""
           className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-55"
         />
@@ -2269,7 +2269,7 @@ export function ChemQuestApp() {
       >
         <div className="relative flex h-[360px] w-full max-w-[540px] flex-col items-center justify-between px-8 py-6">
           <img
-            src="/assets/chemquest/rect1.png"
+            src="/assets/chemquest/rect1.webp"
             alt=""
             className="pointer-events-none absolute inset-0 h-full w-full object-fill"
             style={{ imageRendering: 'pixelated' }}
@@ -2564,7 +2564,7 @@ export function ChemQuestApp() {
                   className="group relative flex flex-col items-center transition-transform hover:scale-105 active:scale-95"
                 >
                   <img
-                    src="/assets/chemquest/book1.png"
+                    src="/assets/chemquest/book1.webp"
                     alt="Book I: Elements"
                     className="h-36 w-auto object-contain drop-shadow-xl sm:h-44"
                     style={{ imageRendering: 'pixelated' }}
@@ -2594,7 +2594,7 @@ export function ChemQuestApp() {
                 >
                   <div className="relative">
                     <img
-                      src="/assets/chemquest/book2.png"
+                      src="/assets/chemquest/book2.webp"
                       alt="Book II: Compounds"
                       className={`h-36 w-auto object-contain drop-shadow-xl sm:h-44 ${
                         book2Unlocked ? '' : 'opacity-45'
@@ -2639,7 +2639,7 @@ export function ChemQuestApp() {
                 >
                   <div className="relative">
                     <img
-                      src="/assets/chemquest/book3.png"
+                      src="/assets/chemquest/book3.webp"
                       alt="Book III: Mixtures"
                       className={`h-36 w-auto object-contain drop-shadow-xl sm:h-44 ${
                         book3Unlocked ? '' : 'opacity-45'

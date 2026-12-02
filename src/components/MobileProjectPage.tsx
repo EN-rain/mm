@@ -3,18 +3,27 @@ import { DESKTOP_APPS, isLandscapeGameApp, type DesktopAppId } from './desktop/t
 import { AppHomeView } from './desktop/AppHomeView';
 import { getAppHomeContent, type DesktopAppViewMode } from './desktop/appHomeData';
 import { useIsPortraitViewport } from '../hooks/useIsMobileViewport';
+import { retryDynamicImport } from '../utils/chunkRecovery';
 
 const PocketTradeApp = lazy(() =>
-  import('./desktop/PocketTradeApp').then((m) => ({ default: m.PocketTradeApp })),
+  retryDynamicImport(() => import('./desktop/PocketTradeApp')).then((m) => ({
+    default: m.PocketTradeApp,
+  })),
 );
 const StudentFlowApp = lazy(() =>
-  import('./desktop/StudentFlowApp').then((m) => ({ default: m.StudentFlowApp })),
+  retryDynamicImport(() => import('./desktop/StudentFlowApp')).then((m) => ({
+    default: m.StudentFlowApp,
+  })),
 );
 const ChemQuestApp = lazy(() =>
-  import('./desktop/ChemQuestApp').then((m) => ({ default: m.ChemQuestApp })),
+  retryDynamicImport(() => import('./desktop/ChemQuestApp')).then((m) => ({
+    default: m.ChemQuestApp,
+  })),
 );
 const TypeDuelApp = lazy(() =>
-  import('./desktop/TypeDuelApp').then((m) => ({ default: m.TypeDuelApp })),
+  retryDynamicImport(() => import('./desktop/TypeDuelApp')).then((m) => ({
+    default: m.TypeDuelApp,
+  })),
 );
 
 interface MobileProjectPageProps {
@@ -149,6 +158,7 @@ export function MobileProjectPage({ appId, onClose }: MobileProjectPageProps) {
       }`}
       style={{
         fontFamily: '"DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+        contain: 'layout paint style',
       }}
     >
       {/* Mobile Top App Bar */}

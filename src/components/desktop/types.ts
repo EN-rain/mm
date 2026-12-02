@@ -54,7 +54,7 @@ export const DESKTOP_APPS: DesktopAppMeta[] = [
     accent: '#f59e0b',
     iconBg: '#000000',
     iconGlyph: 'CQ',
-    iconSrc: '/assets/app-icons/chemquest.png',
+    iconSrc: '/assets/app-icons/chemquest.webp',
   },
   {
     id: 'auvrynt',
@@ -66,7 +66,7 @@ export const DESKTOP_APPS: DesktopAppMeta[] = [
     accent: '#c084fc',
     iconBg: '#11051f',
     iconGlyph: 'AV',
-    iconSrc: '/assets/app-icons/auvrynt.png',
+    iconSrc: '/assets/app-icons/auvrynt.webp',
   },
   {
     id: 'typeduel',
@@ -78,7 +78,7 @@ export const DESKTOP_APPS: DesktopAppMeta[] = [
     accent: '#dc2626',
     iconBg: '#0e1624',
     iconGlyph: 'TD',
-    iconSrc: '/assets/app-icons/typeduel.png',
+    iconSrc: '/assets/app-icons/typeduel.webp',
   },
   {
     id: 'tsukiai',

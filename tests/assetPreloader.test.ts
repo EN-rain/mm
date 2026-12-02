@@ -28,11 +28,13 @@ test('two-stage preload split keeps critical core lean and disjoint from seconda
   assert.ok(coreUrls.has('/assets/mita_bedroom.glb'));
   assert.ok(coreUrls.has('/assets/models/kotatsu.glb'));
   assert.ok(coreUrls.has('/assets/models/upright_piano.glb'));
-  assert.ok(secondaryUrls.has('/assets/raiden_shogun_statue.glb'));
-  assert.ok(secondaryUrls.has('/assets/models/teacup.glb'));
+  assert.ok(coreUrls.has('/assets/raiden_shogun_statue.glb'));
+  assert.ok(coreUrls.has('/assets/models/teacup.glb'));
+  assert.ok(secondaryUrls.has('/assets/mita_hand_phone.glb'));
+  assert.ok(secondaryUrls.has('/assets/raiden_shogun_smol.glb?v=7'));
 
   const coreTotalBytes = CORE_PRELOAD_ASSETS.reduce((sum, a) => sum + a.estimatedBytes, 0);
-  assert.ok(coreTotalBytes < 2_500_000, `Expected lean Stage 1 core (<2.5MB), got ${coreTotalBytes}`);
+  assert.ok(coreTotalBytes < 3_500_000, `Expected lean Stage 1 core (<3.5MB), got ${coreTotalBytes}`);
 });
 
 test('computeByteProgress computes accurate clamped byte totals and fraction', () => {

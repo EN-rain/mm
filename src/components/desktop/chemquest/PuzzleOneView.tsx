@@ -1004,7 +1004,7 @@ export function PuzzleOneView({
           </div>
           <div className="relative flex max-w-[78%] items-center justify-center">
             <img
-              src={lessonMode === 'book3' ? '/assets/chemquest/tut2.png' : '/assets/chemquest/tut1.png'}
+              src={lessonMode === 'book3' ? '/assets/chemquest/tut2.webp' : '/assets/chemquest/tut1.webp'}
               alt="ChemQuest Tutorial"
               className="max-h-[260px] w-auto rounded object-contain shadow-2xl"
             />
@@ -1104,7 +1104,7 @@ export function PuzzleOneView({
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#0f172a] p-4">
           <div className="relative flex h-[380px] w-full max-w-[580px] flex-col items-center justify-between px-6 py-5 text-center">
             <img
-              src="/assets/chemquest/rect1.png"
+              src="/assets/chemquest/rect1.webp"
               alt=""
               className="pointer-events-none absolute inset-0 h-full w-full object-fill"
               style={{ imageRendering: 'pixelated' }}

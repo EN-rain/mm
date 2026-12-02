@@ -100,7 +100,7 @@ export const APP_HOME_CONTENT: Record<DesktopAppId, AppHomeContent> = {
     ],
     stack: ['Godot 4.6', 'GDScript', 'Pixel Art', 'Android', 'Web'],
     previewImage: {
-      src: '/assets/chemquest/chapter1.png',
+      src: '/assets/chemquest/chapter1.webp',
       alt: 'ChemQuest Chapter 1 Hometown scene',
       pixelated: true,
     },

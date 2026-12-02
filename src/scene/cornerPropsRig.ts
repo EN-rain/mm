@@ -112,13 +112,236 @@ function createRoundedBoxShape(w: number, d: number, r: number): THREE.Shape {
   return s;
 }
 
+function createChessboardTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#6f4835';
+  ctx.fillRect(0, 0, size, size);
+
+  const pad = 16;
+  const boardPx = size - pad * 2;
+  const sq = boardPx / 8;
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const isLight = (r + c) % 2 === 0;
+      ctx.fillStyle = isLight ? '#f4e8d4' : '#5c3a2c';
+      const x = pad + c * sq;
+      const y = pad + r * sq;
+      ctx.fillRect(x, y, sq + 0.5, sq + 0.5);
+
+      // Subtle wood grain streak per square
+      ctx.fillStyle = isLight ? 'rgba(182, 140, 102, 0.14)' : 'rgba(28, 14, 10, 0.16)';
+      for (let g = 0; g < 3; g++) {
+        ctx.fillRect(x + 2, y + 8 + g * 18, sq - 4, 1.5);
+      }
+    }
+  }
+
+  ctx.strokeStyle = '#3a2219';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(pad, pad, boardPx, boardPx);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(maxAniso, 8);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createPlayingCardAtlasTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 512;
+  const half = size / 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#fbf6ee';
+  ctx.fillRect(0, 0, size, size);
+
+  const drawFaceCard = (
+    ox: number,
+    oy: number,
+    rank: string,
+    suit: string,
+    color: string,
+  ) => {
+    ctx.fillStyle = '#fbf6ee';
+    ctx.fillRect(ox, oy, half, half);
+
+    // Inner thin card frame
+    ctx.strokeStyle = 'rgba(72, 52, 46, 0.25)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(ox + 12, oy + 12, half - 24, half - 24);
+
+    // Top-left corner pip
+    ctx.fillStyle = color;
+    ctx.font = 'bold 34px Georgia, serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(rank, ox + 22, oy + 18);
+    ctx.font = '28px Georgia, serif';
+    ctx.fillText(suit, ox + 23, oy + 54);
+
+    // Bottom-right inverted corner pip
+    ctx.save();
+    ctx.translate(ox + half - 22, oy + half - 18);
+    ctx.rotate(Math.PI);
+    ctx.font = 'bold 34px Georgia, serif';
+    ctx.fillText(rank, 0, 0);
+    ctx.font = '28px Georgia, serif';
+    ctx.fillText(suit, 1, 36);
+    ctx.restore();
+
+    // Center bold emblem
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 92px Georgia, serif';
+    ctx.fillText(suit, ox + half * 0.5, oy + half * 0.5 + 4);
+  };
+
+  // Quadrant 0: Ace of Spades (top-left)
+  drawFaceCard(0, 0, 'A', '♠', '#2a2229');
+  // Quadrant 1: Queen of Hearts (top-right)
+  drawFaceCard(half, 0, 'Q', '♥', '#b83246');
+  // Quadrant 2: King of Diamonds (bottom-left)
+  drawFaceCard(0, half, 'K', '♦', '#c43b3b');
+
+  // Quadrant 3: Ornate Crimson Card Back (bottom-right)
+  const bx = half;
+  const by = half;
+  ctx.fillStyle = '#fbf6ee';
+  ctx.fillRect(bx, by, half, half);
+  ctx.fillStyle = '#7e2a41';
+  ctx.fillRect(bx + 12, by + 12, half - 24, half - 24);
+  ctx.strokeStyle = '#f2dec2';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(bx + 20, by + 20, half - 40, half - 40);
+
+  ctx.strokeStyle = 'rgba(242, 222, 194, 0.32)';
+  ctx.lineWidth = 1.5;
+  for (let d = -half; d < half; d += 22) {
+    ctx.beginPath();
+    ctx.moveTo(bx + 24, by + 24 + d);
+    ctx.lineTo(bx + half - 24, by + half - 24 + d);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#7e2a41';
+  ctx.fillRect(bx + half * 0.5 - 32, by + half * 0.5 - 32, 64, 64);
+  ctx.strokeStyle = '#f2dec2';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(bx + half * 0.5 - 32, by + half * 0.5 - 32, 64, 64);
+  ctx.fillStyle = '#e7c587';
+  ctx.beginPath();
+  ctx.arc(bx + half * 0.5, by + half * 0.5, 13, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(maxAniso, 8);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createTowerFanGrilleTexture(maxAniso: number): THREE.CanvasTexture {
+  const w = 256;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#23252d';
+  ctx.fillRect(0, 0, w, h);
+
+  // Crisp vertical louver fins inside air exhaust bay
+  const slats = 11;
+  const padX = 14;
+  const innerW = w - padX * 2;
+  const stepX = innerW / slats;
+  for (let i = 0; i < slats; i++) {
+    const sx = padX + i * stepX;
+    ctx.fillStyle = '#3b3f4c';
+    ctx.fillRect(sx + 3, 18, Math.max(4, stepX - 8), h - 36);
+    ctx.fillStyle = '#575d6e';
+    ctx.fillRect(sx + 3, 18, 2.5, h - 36);
+  }
+
+  // Subtle horizontal structural ribs
+  ctx.fillStyle = '#1b1d24';
+  for (const ry of [128, 256, 384]) {
+    ctx.fillRect(padX, ry - 4, innerW, 8);
+  }
+
+  // Soft mint LED display indicator near top of front louver column
+  ctx.fillStyle = '#161820';
+  ctx.fillRect(w * 0.5 - 28, 26, 56, 22);
+  ctx.fillStyle = '#6ce0d2';
+  ctx.fillRect(w * 0.5 - 14, 34, 28, 5);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(maxAniso, 8);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createTowerFanTopCapTexture(maxAniso: number): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#2a2d36';
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.strokeStyle = '#484d5c';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.arc(128, 128, 114, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Power button ring + glowing teal indicator dots
+  ctx.strokeStyle = '#6ce0d2';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.arc(128, 148, 24, -Math.PI * 0.35, Math.PI * 1.35);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(128, 120);
+  ctx.lineTo(128, 144);
+  ctx.stroke();
+
+  ctx.fillStyle = '#6ce0d2';
+  for (const dx of [-32, 0, 32]) {
+    ctx.beginPath();
+    ctx.arc(128 + dx, 84, 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(maxAniso, 8);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
  * Adds bespoke corner furnishings in the open zones:
  * 1. Space below the air conditioner (+X wall, between piano and bedroom door):
- *    - Low Birch Vinyl/Record Cabinet filled with colorful LP sleeves, book stack, and mini succulent.
+ *    - Low Birch Vinyl/Record Cabinet filled with colorful LP sleeves, book stack, mini succulent,
+ *      plus a mid-game wooden chessboard and messy scattered playing cards on top.
  * 2. Area beneath the wall mirror (+Z wall, between trash can and door corner):
  *    - Entryway Bench with plush tufted cushion and slatted lower rack stocked with
  *      free CC-BY open-source 3D slippers (Bunny Slippers + House Slippers).
+ * 3. (-X, -Z) room corner beside the computer desk:
+ *    - Sleek modern cream-and-charcoal tower fan.
  */
 export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRigController {
   const {
@@ -475,6 +698,364 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
   }
 
   // ============================================================================
+  // 1B. CHESSBOARD + MESSY CARDS ON TOP OF VINYL CABINET (Y = totalCabH = 0.70)
+  // ============================================================================
+  const chessTopSurfaceMat = track(
+    new THREE.MeshLambertMaterial({
+      name: 'props_chess_surface',
+      map: track(createChessboardTexture(maxAniso)),
+      color: linearHex(0xffffff),
+      emissive: linearHex(0x2a1d17),
+      emissiveIntensity: 0.14,
+    }),
+  );
+  const ivoryPieceMat = track(
+    new THREE.MeshLambertMaterial({
+      name: 'props_chess_ivory',
+      color: linearHex(0xf7efe2),
+      emissive: linearHex(0x4b4137),
+      emissiveIntensity: 0.16,
+    }),
+  );
+  const darkPieceMat = track(
+    new THREE.MeshLambertMaterial({
+      name: 'props_chess_espresso',
+      color: linearHex(0x3a2a2b),
+      emissive: linearHex(0x211618),
+      emissiveIntensity: 0.15,
+    }),
+  );
+  const cardAtlasMat = track(
+    new THREE.MeshLambertMaterial({
+      name: 'props_messy_cards',
+      map: track(createPlayingCardAtlasTexture(maxAniso)),
+      color: linearHex(0xffffff),
+      emissive: linearHex(0x2c2225),
+      emissiveIntensity: 0.15,
+    }),
+  );
+
+  const chessGroup = new THREE.Group();
+  chessGroup.name = 'CabinetChessboardGroup';
+  chessGroup.position.set(-0.005, totalCabH, -0.155);
+  chessGroup.rotation.y = 0.045;
+  cabinetGroup.add(chessGroup);
+
+  const boardSize = 0.288;
+  const boardThick = 0.014;
+  addBox(chessGroup, boardSize, boardThick, boardSize, 0, boardThick * 0.5, 0, walnutMat, 'chess_frame');
+  addBox(chessGroup, 0.244, 0.002, 0.244, 0, boardThick + 0.0005, 0, brassMat, 'chess_inlay');
+  addBox(chessGroup, 0.236, 0.002, 0.236, 0, boardThick + 0.0015, 0, chessTopSurfaceMat, 'chess_grid');
+
+  const chessPlayY = boardThick + 0.0025;
+  const sqPitch = 0.236 / 8;
+
+  // Shared miniature sculpted chess piece part geometries
+  const pBaseGeo = trackTempGeo(new THREE.CylinderGeometry(0.0082, 0.0096, 0.0045, 10));
+  const pPawnBodyGeo = trackTempGeo(new THREE.CylinderGeometry(0.0038, 0.0068, 0.015, 10));
+  const pPawnHeadGeo = trackTempGeo(new THREE.SphereGeometry(0.0050, 10, 8));
+  const pRookBodyGeo = trackTempGeo(new THREE.CylinderGeometry(0.0056, 0.0072, 0.020, 10));
+  const pRookCapGeo = trackTempGeo(new THREE.CylinderGeometry(0.0068, 0.0062, 0.0065, 10));
+  const pBishopBodyGeo = trackTempGeo(new THREE.CylinderGeometry(0.0036, 0.0072, 0.024, 10));
+  const pBishopHeadGeo = trackTempGeo(new THREE.ConeGeometry(0.0052, 0.010, 10));
+  const pKnightNeckGeo = trackTempGeo(new THREE.BoxGeometry(0.0075, 0.020, 0.0105));
+  const pKnightMuzzleGeo = trackTempGeo(new THREE.BoxGeometry(0.0068, 0.0075, 0.012));
+  const pRoyalBodyGeo = trackTempGeo(new THREE.CylinderGeometry(0.0044, 0.0078, 0.029, 10));
+  const pQueenCrownGeo = trackTempGeo(new THREE.SphereGeometry(0.0060, 10, 8));
+  const pKingCrossVGeo = trackTempGeo(new THREE.BoxGeometry(0.0026, 0.0085, 0.0026));
+  const pKingCrossHGeo = trackTempGeo(new THREE.BoxGeometry(0.0068, 0.0024, 0.0026));
+
+  type ChessPieceKind = 'pawn' | 'rook' | 'knight' | 'bishop' | 'queen' | 'king';
+  const placeChessPiece = (
+    parent: THREE.Object3D,
+    kind: ChessPieceKind,
+    mat: THREE.Material,
+    px: number,
+    py: number,
+    pz: number,
+    rotY = 0,
+    tiltZ = 0,
+  ) => {
+    const piece = new THREE.Group();
+    piece.position.set(px, py, pz);
+    piece.rotation.set(0, rotY, tiltZ);
+
+    const base = new THREE.Mesh(pBaseGeo, mat);
+    base.position.y = 0.00225;
+    piece.add(base);
+
+    if (kind === 'pawn') {
+      const body = new THREE.Mesh(pPawnBodyGeo, mat);
+      body.position.y = 0.012;
+      const head = new THREE.Mesh(pPawnHeadGeo, mat);
+      head.position.y = 0.0225;
+      piece.add(body, head);
+    } else if (kind === 'rook') {
+      const body = new THREE.Mesh(pRookBodyGeo, mat);
+      body.position.y = 0.0145;
+      const cap = new THREE.Mesh(pRookCapGeo, mat);
+      cap.position.y = 0.027;
+      piece.add(body, cap);
+    } else if (kind === 'knight') {
+      const neck = new THREE.Mesh(pKnightNeckGeo, mat);
+      neck.position.set(0, 0.014, 0);
+      neck.rotation.x = 0.22;
+      const muzzle = new THREE.Mesh(pKnightMuzzleGeo, mat);
+      muzzle.position.set(0, 0.025, 0.0038);
+      muzzle.rotation.x = 0.32;
+      piece.add(neck, muzzle);
+    } else if (kind === 'bishop') {
+      const body = new THREE.Mesh(pBishopBodyGeo, mat);
+      body.position.y = 0.0165;
+      const head = new THREE.Mesh(pBishopHeadGeo, mat);
+      head.position.y = 0.0325;
+      piece.add(body, head);
+    } else if (kind === 'queen') {
+      const body = new THREE.Mesh(pRoyalBodyGeo, mat);
+      body.position.y = 0.019;
+      const crown = new THREE.Mesh(pQueenCrownGeo, mat);
+      crown.position.y = 0.0375;
+      piece.add(body, crown);
+    } else {
+      const body = new THREE.Mesh(pRoyalBodyGeo, mat);
+      body.position.y = 0.019;
+      const cv = new THREE.Mesh(pKingCrossVGeo, mat);
+      cv.position.y = 0.0375;
+      const ch = new THREE.Mesh(pKingCrossHGeo, mat);
+      ch.position.y = 0.0385;
+      piece.add(body, cv, ch);
+    }
+
+    parent.add(piece);
+  };
+
+  // Place a natural mid-game position across the 8x8 board (White on -X side, Black on +X side)
+  const boardPieces: Array<[ChessPieceKind, 'w' | 'b', number, number, number]> = [
+    ['king', 'w', 0, 6, 0.1],
+    ['rook', 'w', 0, 5, 0],
+    ['rook', 'w', 0, 2, 0.2],
+    ['queen', 'w', 2, 3, -0.1],
+    ['bishop', 'w', 2, 4, 0],
+    ['knight', 'w', 3, 5, Math.PI * 0.5],
+    ['pawn', 'w', 1, 0, 0],
+    ['pawn', 'w', 1, 5, 0],
+    ['pawn', 'w', 1, 6, 0],
+    ['pawn', 'w', 2, 2, 0],
+    ['pawn', 'w', 3, 3, 0],
+    ['king', 'b', 7, 6, -0.15],
+    ['rook', 'b', 7, 3, 0],
+    ['queen', 'b', 5, 2, 0.1],
+    ['bishop', 'b', 6, 6, 0],
+    ['knight', 'b', 4, 4, -Math.PI * 0.5],
+    ['pawn', 'b', 6, 0, 0],
+    ['pawn', 'b', 6, 5, 0],
+    ['pawn', 'b', 5, 6, 0],
+    ['pawn', 'b', 4, 3, 0],
+    ['pawn', 'b', 5, 1, 0],
+  ];
+
+  for (const [kind, side, rowX, colZ, rotY] of boardPieces) {
+    const px = (rowX - 3.5) * sqPitch;
+    const pz = (colZ - 3.5) * sqPitch;
+    placeChessPiece(
+      chessGroup,
+      kind,
+      side === 'w' ? ivoryPieceMat : darkPieceMat,
+      px,
+      chessPlayY,
+      pz,
+      rotY,
+    );
+  }
+
+  // Two captured pieces sitting casually beside the chessboard on the cabinet top
+  placeChessPiece(cabinetGroup, 'pawn', darkPieceMat, -0.115, totalCabH, 0.018, 0.4);
+  placeChessPiece(cabinetGroup, 'knight', ivoryPieceMat, 0.095, totalCabH, 0.016, 1.1);
+  placeChessPiece(cabinetGroup, 'pawn', ivoryPieceMat, -0.092, totalCabH, 0.025, 0.0, Math.PI * 0.5);
+
+  // Messy scattered playing cards on the +Z side of the cabinet top (Z = +0.05..+0.36)
+  type CardTile = 'aceSpades' | 'queenHearts' | 'kingDiamonds' | 'back';
+  const createCardGeo = (w: number, t: number, d: number, tile: CardTile) => {
+    const geo = trackTempGeo(new THREE.BoxGeometry(w, t, d));
+    const uv = geo.attributes.uv as THREE.BufferAttribute;
+    const col = tile === 'aceSpades' || tile === 'kingDiamonds' ? 0 : 1;
+    const row = tile === 'aceSpades' || tile === 'queenHearts' ? 0 : 1;
+    const uMin = col * 0.5 + 0.008;
+    const uMax = (col + 1) * 0.5 - 0.008;
+    const vMax = row === 0 ? 1.0 - 0.008 : 0.5 - 0.008;
+    const vMin = row === 0 ? 0.5 + 0.008 : 0.008;
+
+    for (let i = 0; i < uv.count; i++) {
+      // Indices 8..11 = +Y top face, 12..15 = -Y bottom face; side rims sample cream border
+      if (i >= 8 && i < 16) {
+        const u = uv.getX(i);
+        const v = uv.getY(i);
+        uv.setXY(i, uMin + u * (uMax - uMin), vMin + v * (vMax - vMin));
+      } else {
+        uv.setXY(i, 0.02, 0.98);
+      }
+    }
+    uv.needsUpdate = true;
+    return geo;
+  };
+
+  const cardW = 0.056;
+  const cardD = 0.082;
+  const cardT = 0.0014;
+  const messyCards: Array<{
+    x: number;
+    z: number;
+    rotY: number;
+    layer: number;
+    tile: CardTile;
+    tiltX?: number;
+    tiltZ?: number;
+  }> = [
+    // Messy tilted mini-deck stack near (+0.23 Z)
+    { x: -0.028, z: 0.235, rotY: 0.14, layer: 0, tile: 'back' },
+    { x: -0.022, z: 0.242, rotY: 0.28, layer: 1, tile: 'back' },
+    { x: -0.031, z: 0.228, rotY: 0.02, layer: 2, tile: 'back' },
+    { x: -0.018, z: 0.248, rotY: 0.45, layer: 3, tile: 'kingDiamonds' },
+    // Loose scattered & overlapping messy cards across the cabinet top
+    { x: -0.092, z: 0.115, rotY: -0.58, layer: 0, tile: 'aceSpades' },
+    { x: -0.048, z: 0.142, rotY: 0.84, layer: 1, tile: 'back' },
+    { x: 0.046, z: 0.118, rotY: -1.18, layer: 2, tile: 'queenHearts' },
+    { x: 0.096, z: 0.175, rotY: 0.42, layer: 1, tile: 'back' },
+    { x: -0.112, z: 0.278, rotY: 1.34, layer: 2, tile: 'queenHearts' },
+    { x: -0.146, z: 0.195, rotY: -0.24, layer: 3, tile: 'back' },
+    { x: 0.072, z: 0.305, rotY: -0.76, layer: 1, tile: 'aceSpades' },
+    { x: 0.012, z: 0.338, rotY: 1.05, layer: 2, tile: 'back' },
+    { x: -0.068, z: 0.352, rotY: -0.38, layer: 4, tile: 'kingDiamonds' },
+  ];
+
+  for (let i = 0; i < messyCards.length; i++) {
+    const c = messyCards[i];
+    const geo = createCardGeo(cardW, cardT, cardD, c.tile);
+    const cardMesh = new THREE.Mesh(geo, cardAtlasMat);
+    cardMesh.name = `cab_messy_card_${i}`;
+    cardMesh.position.set(c.x, totalCabH + cardT * 0.5 + c.layer * 0.0016, c.z);
+    cardMesh.rotation.set(c.tiltX ?? 0, c.rotY, c.tiltZ ?? 0);
+    cabinetGroup.add(cardMesh);
+  }
+
+  // ============================================================================
+  // 1C. SLEEK TOWER FAN IN CORNER NEAR COMPUTER DESK (X = -2.10, Z = -2.12)
+  // ============================================================================
+  const towerFanGroup = new THREE.Group();
+  towerFanGroup.name = 'CornerTowerFanGroup';
+  towerFanGroup.position.set(-2.10, floorY, -2.12);
+  towerFanGroup.rotation.y = Math.PI * 0.24;
+  group.add(towerFanGroup);
+
+  const fanDarkMat = track(
+    new THREE.MeshLambertMaterial({
+      name: 'props_fan_charcoal',
+      color: linearHex(0x2d303a),
+      emissive: linearHex(0x161820),
+      emissiveIntensity: 0.18,
+    }),
+  );
+  const fanGrilleMat = track(
+    new THREE.MeshLambertMaterial({
+      name: 'props_fan_grille',
+      map: track(createTowerFanGrilleTexture(maxAniso)),
+      color: linearHex(0xffffff),
+      emissive: linearHex(0x1d262b),
+      emissiveIntensity: 0.22,
+    }),
+  );
+  const fanTopCapMat = track(
+    new THREE.MeshLambertMaterial({
+      name: 'props_fan_top_cap',
+      map: track(createTowerFanTopCapTexture(maxAniso)),
+      color: linearHex(0xffffff),
+      emissive: linearHex(0x1e282d),
+      emissiveIntensity: 0.22,
+    }),
+  );
+
+  // Weighted base ring + stepped cream plinth + metallic collar
+  const fanRubberBase = new THREE.Mesh(
+    trackTempGeo(new THREE.CylinderGeometry(0.136, 0.138, 0.012, 24)),
+    fanDarkMat,
+  );
+  fanRubberBase.position.y = 0.006;
+  towerFanGroup.add(fanRubberBase);
+
+  const fanPlinth = new THREE.Mesh(
+    trackTempGeo(new THREE.CylinderGeometry(0.118, 0.133, 0.026, 24)),
+    creamCabinetMat,
+  );
+  fanPlinth.position.y = 0.025;
+  towerFanGroup.add(fanPlinth);
+
+  const fanCollarRing = new THREE.Mesh(
+    trackTempGeo(new THREE.CylinderGeometry(0.084, 0.090, 0.014, 24)),
+    chromeMat,
+  );
+  fanCollarRing.position.y = 0.045;
+  towerFanGroup.add(fanCollarRing);
+
+  const fanLowerNeck = new THREE.Mesh(
+    trackTempGeo(new THREE.CylinderGeometry(0.079, 0.082, 0.042, 24)),
+    fanDarkMat,
+  );
+  fanLowerNeck.position.y = 0.073;
+  towerFanGroup.add(fanLowerNeck);
+
+  // Tall sleek vertical tower column
+  const fanBody = new THREE.Mesh(
+    trackTempGeo(new THREE.CylinderGeometry(0.074, 0.080, 0.80, 24)),
+    creamCabinetMat,
+  );
+  fanBody.position.y = 0.494;
+  towerFanGroup.add(fanBody);
+
+  // Front air exhaust bezel + vertical louver grille bay facing +Z in fanGroup space
+  const fanGrilleBezel = new THREE.Mesh(
+    trackTempGeo(new THREE.BoxGeometry(0.078, 0.72, 0.020)),
+    fanDarkMat,
+  );
+  fanGrilleBezel.position.set(0, 0.495, 0.068);
+  towerFanGroup.add(fanGrilleBezel);
+
+  const fanGrilleInset = new THREE.Mesh(
+    trackTempGeo(new THREE.BoxGeometry(0.066, 0.69, 0.006)),
+    fanGrilleMat,
+  );
+  fanGrilleInset.position.set(0, 0.495, 0.077);
+  towerFanGroup.add(fanGrilleInset);
+
+  // Upper chrome ring, cap crown, capacitive touch pad, and rear carry grip
+  const fanTopRing = new THREE.Mesh(
+    trackTempGeo(new THREE.CylinderGeometry(0.0755, 0.0755, 0.010, 24)),
+    chromeMat,
+  );
+  fanTopRing.position.y = 0.899;
+  towerFanGroup.add(fanTopRing);
+
+  const fanTopCrown = new THREE.Mesh(
+    trackTempGeo(new THREE.CylinderGeometry(0.068, 0.074, 0.036, 24)),
+    creamCabinetMat,
+  );
+  fanTopCrown.position.y = 0.922;
+  towerFanGroup.add(fanTopCrown);
+
+  const fanTopPad = new THREE.Mesh(
+    trackTempGeo(new THREE.CylinderGeometry(0.052, 0.052, 0.004, 24)),
+    fanTopCapMat,
+  );
+  fanTopPad.position.y = 0.941;
+  towerFanGroup.add(fanTopPad);
+
+  const fanRearGrip = new THREE.Mesh(
+    trackTempGeo(new THREE.BoxGeometry(0.044, 0.060, 0.014)),
+    fanDarkMat,
+  );
+  fanRearGrip.position.set(0, 0.835, -0.072);
+  towerFanGroup.add(fanRearGrip);
+
+  // ============================================================================
   // 2. ENTRYWAY SLIPPER BENCH BENEATH WALL MIRROR (X = 1.76, Z = 2.22)
   // ============================================================================
   const benchGroup = new THREE.Group();
@@ -570,7 +1151,7 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
   const propsBuckets = new Map<THREE.Material, PropsMergeBucket>();
   const batchedMeshes: THREE.Mesh[] = [];
 
-  for (const container of [cabinetGroup, benchGroup]) {
+  for (const container of [cabinetGroup, benchGroup, towerFanGroup]) {
     container.traverse((obj) => {
       const m = obj as THREE.Mesh;
       if (!m.isMesh || m.userData.skipBatch) return;
@@ -611,9 +1192,11 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
     m.parent?.remove(m);
   }
 
-  // Remove now-empty helper pivots under cabinetGroup
+  // Remove now-empty helper pivots under cabinetGroup and towerFanGroup
   cabinetGroup.clear();
   group.remove(cabinetGroup);
+  towerFanGroup.clear();
+  group.remove(towerFanGroup);
 
   for (const bucket of propsBuckets.values()) {
     const mergedGeo = mergeGeometries(bucket.geos, false);
