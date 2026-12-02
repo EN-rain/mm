@@ -90,7 +90,7 @@ export const DESKTOP_APPS: DesktopAppMeta[] = [
     accent: '#e8c07a',
     iconBg: '#0b1020',
     iconGlyph: '月',
-    iconSrc: '/assets/app-icons/tsukiai.jpg',
+    iconSrc: '/assets/app-icons/tsukiai.webp',
   },
 ];
 

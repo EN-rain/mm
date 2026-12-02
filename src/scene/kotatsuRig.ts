@@ -15,6 +15,7 @@ export interface KotatsuBounds {
 
 export interface KotatsuRigController {
   group: THREE.Group;
+  steamMesh: THREE.Mesh;
   loadTeacup: (loadingManager?: THREE.LoadingManager) => void;
   update: (nowSec: number) => void;
   dispose: () => void;
@@ -71,14 +72,64 @@ function createSteamWispTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-interface SteamWispItem {
-  mesh: THREE.Mesh;
-  baseX: number;
-  baseY: number;
-  baseZ: number;
-  phase: number;
-  speed: number;
-  rotY: number;
+function createMergedSteamGeometry(cupHeightTarget: number): THREE.BufferGeometry {
+  const count = 3;
+  const hw = 0.036 * 0.5;
+  const hh = 0.072 * 0.5;
+  const positions = new Float32Array(count * 4 * 3);
+  const uvs = new Float32Array(count * 4 * 2);
+  const basePositions = new Float32Array(count * 4 * 3);
+  const wispParams = new Float32Array(count * 4 * 4);
+  const indices: number[] = [];
+
+  const cornerXY: ReadonlyArray<[number, number, number, number]> = [
+    [-hw, -hh, 0, 0],
+    [hw, -hh, 1, 0],
+    [hw, hh, 1, 1],
+    [-hw, hh, 0, 1],
+  ];
+
+  for (let i = 0; i < count; i++) {
+    const angle = (i / count) * Math.PI * 2;
+    const baseX = Math.cos(angle) * 0.007;
+    const baseY = cupHeightTarget + 0.028;
+    const baseZ = Math.sin(angle) * 0.007;
+    const phase = i * 0.333;
+    const speed = 0.26 + i * 0.03;
+    const rotY = i * 1.05;
+
+    const vBase = i * 4;
+    for (let c = 0; c < 4; c++) {
+      const vi = vBase + c;
+      const [lx, ly, u, v] = cornerXY[c];
+      positions[vi * 3] = lx;
+      positions[vi * 3 + 1] = ly;
+      positions[vi * 3 + 2] = 0;
+
+      uvs[vi * 2] = u;
+      uvs[vi * 2 + 1] = v;
+
+      basePositions[vi * 3] = baseX;
+      basePositions[vi * 3 + 1] = baseY;
+      basePositions[vi * 3 + 2] = baseZ;
+
+      wispParams[vi * 4] = phase;
+      wispParams[vi * 4 + 1] = speed;
+      wispParams[vi * 4 + 2] = rotY;
+      wispParams[vi * 4 + 3] = i;
+    }
+
+    indices.push(vBase, vBase + 1, vBase + 2, vBase, vBase + 2, vBase + 3);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('aBasePos', new THREE.BufferAttribute(basePositions, 3));
+  geo.setAttribute('aWispParams', new THREE.BufferAttribute(wispParams, 4));
+  geo.setIndex(indices);
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, cupHeightTarget + 0.062, 0), 0.14);
+  return geo;
 }
 
 function cloneRemappedCanvasTexture(
@@ -556,9 +607,7 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
         });
 
         teacupReady = true;
-        for (let i = 0; i < steamWisps.length; i++) {
-          steamWisps[i].mesh.visible = true;
-        }
+        steamMesh.visible = true;
         onTeacupLoaded?.(cupRoot);
         onAssetLoaded?.();
       },
@@ -569,39 +618,69 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
     );
   };
 
-  // Animated translucent rising steam wisps floating gently above the teacup
+  // GPU-animated translucent rising steam wisps (1 draw call in Pass 1, 0 in Pass 2, zero per-frame CPU matrix updates)
   const steamTex = createSteamWispTexture();
-  const steamGeo = new THREE.PlaneGeometry(0.036, 0.072);
-  const steamWisps: SteamWispItem[] = [];
-  for (let i = 0; i < 3; i++) {
-    const sMat = new THREE.MeshBasicMaterial({
-      map: steamTex,
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const sMesh = new THREE.Mesh(steamGeo, sMat);
-    const angle = (i / 3) * Math.PI * 2;
-    const baseX = Math.cos(angle) * 0.007;
-    const baseZ = Math.sin(angle) * 0.007;
-    const baseY = cupHeightTarget + 0.028;
-    sMesh.position.set(baseX, baseY, baseZ);
-    sMesh.rotation.y = i * 1.05;
-    sMesh.visible = false;
-    cupAnchor.add(sMesh);
-    steamWisps.push({
-      mesh: sMesh,
-      baseX,
-      baseY,
-      baseZ,
-      phase: i * 0.333,
-      speed: 0.26 + i * 0.03,
-      rotY: i * 1.05,
-    });
-    disposables.push(sMat);
-  }
-  disposables.push(steamTex, steamGeo);
+  const steamGeo = createMergedSteamGeometry(cupHeightTarget);
+  const steamMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: steamTex },
+      uTime: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      attribute vec3 aBasePos;
+      attribute vec4 aWispParams;
+      uniform float uTime;
+      varying vec2 vUv;
+      varying float vOpacity;
+
+      void main() {
+        vUv = uv;
+        float phase = aWispParams.x;
+        float speed = aWispParams.y;
+        float rotY = aWispParams.z;
+        float idx = aWispParams.w;
+
+        float cycle = fract(uTime * speed + phase);
+        float fade = sin(cycle * 3.14159265);
+        vOpacity = fade * 0.44;
+
+        float sc = 0.72 + cycle * 0.62;
+        float sy = 0.85 + cycle * 0.35;
+        vec2 scaled = vec2(position.x * sc, position.y * sy);
+
+        float ry = rotY + sin(uTime * 0.6 + idx) * 0.25;
+        float cy = cos(ry);
+        float sry = sin(ry);
+
+        vec3 drifted = aBasePos + vec3(
+          sin(uTime * 1.45 + phase * 6.28) * 0.007,
+          cycle * 0.068,
+          cos(uTime * 1.15 + phase * 6.28) * 0.005
+        );
+        vec3 localPos = drifted + vec3(scaled.x * cy, scaled.y, -scaled.x * sry);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(localPos, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uMap;
+      varying vec2 vUv;
+      varying float vOpacity;
+
+      void main() {
+        vec4 texel = texture2D(uMap, vUv);
+        gl_FragColor = vec4(texel.rgb, texel.a * vOpacity);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const steamMesh = new THREE.Mesh(steamGeo, steamMat);
+  steamMesh.name = 'kotatsu_teacup_steam';
+  steamMesh.visible = false;
+  steamMesh.matrixAutoUpdate = false;
+  cupAnchor.add(steamMesh);
+  disposables.push(steamTex, steamGeo, steamMat);
 
   group.updateMatrixWorld(true);
   group.matrixAutoUpdate = false;
@@ -614,22 +693,11 @@ export function createCozyKotatsuRig(opts: KotatsuRigOptions): KotatsuRigControl
 
   return {
     group,
+    steamMesh,
     loadTeacup,
     update(nowSec: number) {
       if (!teacupReady) return;
-      for (let i = 0; i < steamWisps.length; i++) {
-        const wisp = steamWisps[i];
-        const cycle = (nowSec * wisp.speed + wisp.phase) % 1.0;
-        const fade = Math.sin(cycle * Math.PI);
-        wisp.mesh.position.y = wisp.baseY + cycle * 0.068;
-        wisp.mesh.position.x = wisp.baseX + Math.sin(nowSec * 1.45 + wisp.phase * 6.28) * 0.007;
-        wisp.mesh.position.z = wisp.baseZ + Math.cos(nowSec * 1.15 + wisp.phase * 6.28) * 0.005;
-        wisp.mesh.rotation.y = wisp.rotY + Math.sin(nowSec * 0.6 + i) * 0.25;
-        const sc = 0.72 + cycle * 0.62;
-        wisp.mesh.scale.set(sc, 0.85 + cycle * 0.35, 1);
-        const mat = wisp.mesh.material as THREE.MeshBasicMaterial;
-        mat.opacity = fade * 0.44;
-      }
+      steamMat.uniforms.uTime.value = nowSec;
     },
     dispose() {
       disposed = true;

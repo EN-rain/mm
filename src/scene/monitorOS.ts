@@ -35,6 +35,7 @@ export interface MonitorOSController {
     isMirrorPotentiallyVisible?: boolean,
   ) => boolean;
   powerOn: () => void;
+  warmIcons: () => void;
   getPowerState: () => MonitorPowerState;
   setActiveApp: (appId: DesktopAppId | null) => void;
   syncDesktopState: (state: DesktopSyncedState) => boolean;
@@ -504,21 +505,47 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       mctx.save();
       mctx.globalAlpha = fadeIn;
 
-      // Minimal 4-pane OS emblem (no brand text)
-      const tile = 15;
-      const gap = 3;
-      const logoSize = tile * 2 + gap;
-      const lx = cx - logoSize * 0.5;
-      const ly = cy - 52;
-      mctx.fillStyle = '#38bdf8';
-      roundRectPath(mctx, lx, ly, tile, tile, 1.5);
-      mctx.fill();
-      roundRectPath(mctx, lx + tile + gap, ly, tile, tile, 1.5);
-      mctx.fill();
-      roundRectPath(mctx, lx, ly + tile + gap, tile, tile, 1.5);
-      mctx.fill();
-      roundRectPath(mctx, lx + tile + gap, ly + tile + gap, tile, tile, 1.5);
-      mctx.fill();
+      // Minimal 4-quadrant diamond OS emblem with centered cross cutout (matches DesktopMonitorOverlay)
+      const emblemCy = cy - 36;
+      const rOuter = 21;
+      const halfGap = 1.85;
+      const reach = rOuter - halfGap;
+      fillPoly(
+        mctx,
+        [
+          [cx - halfGap, emblemCy - halfGap],
+          [cx - reach, emblemCy - halfGap],
+          [cx - halfGap, emblemCy - reach],
+        ],
+        '#38bdf8',
+      );
+      fillPoly(
+        mctx,
+        [
+          [cx + halfGap, emblemCy - halfGap],
+          [cx + halfGap, emblemCy - reach],
+          [cx + reach, emblemCy - halfGap],
+        ],
+        '#38bdf8',
+      );
+      fillPoly(
+        mctx,
+        [
+          [cx - halfGap, emblemCy + halfGap],
+          [cx - halfGap, emblemCy + reach],
+          [cx - reach, emblemCy + halfGap],
+        ],
+        '#38bdf8',
+      );
+      fillPoly(
+        mctx,
+        [
+          [cx + halfGap, emblemCy + halfGap],
+          [cx + reach, emblemCy + halfGap],
+          [cx + halfGap, emblemCy + reach],
+        ],
+        '#38bdf8',
+      );
 
       // Windows/Linux-style orbiting circular dots spinner
       const spinCenterY = cy + 28;
@@ -1095,10 +1122,11 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     }
   }
 
-  // Pre-warm desktop icons and cached desktop canvas in post-reveal idle background
+  // Defer desktop icon prewarm until monitor powers on or post-interaction Stage 2 idle background
   const scheduleIconsPrewarm = (delayMs: number) => {
+    if (iconsRequested || monitorDisposed) return;
     iconIdleTimerId = window.setTimeout(() => {
-      if (monitorDisposed) return;
+      if (monitorDisposed || iconsRequested) return;
       if (shouldPauseWarmup?.()) {
         scheduleIconsPrewarm(240);
         return;
@@ -1106,7 +1134,6 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       ensureDesktopIconsLoaded();
     }, delayMs);
   };
-  scheduleIconsPrewarm(500);
 
   let lastMusicCanvasKey = '';
   const unsubscribeMusic = bedroomAudio.subscribeMusic(() => {
@@ -1234,6 +1261,11 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
         ensureDesktopIconsLoaded();
       }
       onPowerChange?.('booting', bootStartedAtMs);
+    },
+    warmIcons() {
+      if (!iconsRequested && !monitorDisposed) {
+        scheduleIconsPrewarm(0);
+      }
     },
     getPowerState() {
       return powerState;

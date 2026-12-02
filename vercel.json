@@ -44,35 +44,35 @@
   ],
   "rewrites": [
     {
-      "source": "/about/?",
+      "source": "/about",
       "destination": "/about/index.html"
     },
     {
-      "source": "/works/?",
+      "source": "/works",
       "destination": "/works/index.html"
     },
     {
-      "source": "/works/pockettrades/?",
+      "source": "/works/pockettrades",
       "destination": "/works/pockettrades/index.html"
     },
     {
-      "source": "/works/studentflow/?",
+      "source": "/works/studentflow",
       "destination": "/works/studentflow/index.html"
     },
     {
-      "source": "/works/chemquest/?",
+      "source": "/works/chemquest",
       "destination": "/works/chemquest/index.html"
     },
     {
-      "source": "/works/auvrynt/?",
+      "source": "/works/auvrynt",
       "destination": "/works/auvrynt/index.html"
     },
     {
-      "source": "/works/typeduel/?",
+      "source": "/works/typeduel",
       "destination": "/works/typeduel/index.html"
     },
     {
-      "source": "/works/tsukiai/?",
+      "source": "/works/tsukiai",
       "destination": "/works/tsukiai/index.html"
     },
     {

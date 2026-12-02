@@ -12,13 +12,18 @@ void main() {
 
 export type IntroRevealRenderer = {
   isSoftwareGl: boolean;
-  draw: (progress: number, time: number) => void;
   getAspect: () => number;
   getMouse: () => { x: number; y: number };
+  draw: (progress: number, time: number, mouseX?: number, mouseY?: number) => void;
   afterDraw: (cb: () => void) => void;
   resize: () => void;
   dispose: () => void;
 };
+
+export interface IntroRevealRendererOptions {
+  presetId?: number;
+  transparentBg?: boolean;
+}
 
 function compileShader(
   gl: WebGL2RenderingContext,
@@ -40,9 +45,21 @@ function compileShader(
   return shader;
 }
 
+/**
+ * Custom WebGL 2 Intro Reveal Renderer powered by `src/scene/revealPresets.ts`
+ * (Preset #1: 2D Cel-Shaded Wax-Sealed Envelope Slide-In & Polaroid Frame Rise).
+ *
+ * Uses premultiplied alpha output with `uTransparentBg = 1.0` in live overlay mode
+ * so `#loading-ui` (radial sunlit-blush background + `<LoaderDoodles />`) remains
+ * visible behind the sliding envelope while the Polaroid window reveals `#canvas-container`.
+ */
 export function createIntroRevealRenderer(
   canvas: HTMLCanvasElement,
+  options: IntroRevealRendererOptions = {},
 ): IntroRevealRenderer {
+  const preset = getRevealPresetById(options.presetId ?? 1);
+  const transparentBg = options.transparentBg ?? true;
+
   const acquired = acquireWebGLContext(
     canvas,
     {
@@ -58,7 +75,6 @@ export function createIntroRevealRenderer(
   const gl = acquired.gl as WebGL2RenderingContext;
   const isSoftwareGl = acquired.isSoftwareGl;
 
-  const preset = getRevealPresetById(1);
   const vertexShader = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
   const fragmentShader = compileShader(gl, gl.FRAGMENT_SHADER, preset.quadFs);
   const program = gl.createProgram();
@@ -82,9 +98,12 @@ export function createIntroRevealRenderer(
     gl.STATIC_DRAW,
   );
   const position = gl.getAttribLocation(program, 'aPosition');
-  gl.enableVertexAttribArray(position);
-  gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+  if (position >= 0) {
+    gl.enableVertexAttribArray(position);
+    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+  }
 
+  // Uniforms are looked up optionally so driver-optimized-out declarations (e.g. uTime) never throw
   const uProgress = gl.getUniformLocation(program, 'uProgress');
   const uTime = gl.getUniformLocation(program, 'uTime');
   const uAspect = gl.getUniformLocation(program, 'uAspect');
@@ -92,15 +111,18 @@ export function createIntroRevealRenderer(
   const uTransparentBg = gl.getUniformLocation(program, 'uTransparentBg');
 
   let disposed = false;
-  let viewportW = Math.max(window.innerWidth, 1);
-  let viewportH = Math.max(window.innerHeight, 1);
-  let currentAspect = viewportW / viewportH;
+  let currentAspect =
+    Math.max(window.innerWidth, 1) / Math.max(window.innerHeight, 1);
   let mouseX = 0.5;
   let mouseY = 0.5;
 
-  if (uMouse) gl.uniform2f(uMouse, mouseX, mouseY);
-  if (uTransparentBg) gl.uniform1f(uTransparentBg, 1.0);
+  gl.disable(gl.BLEND);
+  gl.disable(gl.DEPTH_TEST);
   gl.clearColor(0, 0, 0, 0);
+  if (uMouse !== null) gl.uniform2f(uMouse, mouseX, mouseY);
+  if (uTransparentBg !== null) {
+    gl.uniform1f(uTransparentBg, transparentBg ? 1.0 : 0.0);
+  }
 
   const handleMouseMove = (event: MouseEvent) => {
     if (disposed) return;
@@ -119,8 +141,6 @@ export function createIntroRevealRenderer(
     const cssHeight = canvas.clientHeight || window.innerHeight;
     const width = Math.max(1, Math.round(cssWidth * dpr));
     const height = Math.max(1, Math.round(cssHeight * dpr));
-    viewportW = width;
-    viewportH = height;
     currentAspect = width / Math.max(height, 1);
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
@@ -128,7 +148,7 @@ export function createIntroRevealRenderer(
     }
     gl.viewport(0, 0, width, height);
     gl.useProgram(program);
-    if (uAspect) gl.uniform1f(uAspect, currentAspect);
+    if (uAspect !== null) gl.uniform1f(uAspect, currentAspect);
   };
 
   const afterDraw = (cb: () => void) => {
@@ -157,7 +177,9 @@ export function createIntroRevealRenderer(
         }
         return;
       }
-      const status = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+      const status = sync
+        ? gl.getSyncParameter(sync, gl.SYNC_STATUS)
+        : gl.SIGNALED;
       if (status === gl.UNSIGNALED) {
         pendingSyncTimer = window.setTimeout(poll, 4);
       } else {
@@ -171,14 +193,20 @@ export function createIntroRevealRenderer(
     pendingSyncTimer = window.setTimeout(poll, 4);
   };
 
-  const draw = (progress: number, time: number) => {
+  const draw = (
+    progress: number,
+    time: number,
+    overrideMouseX?: number,
+    overrideMouseY?: number,
+  ) => {
     if (disposed || gl.isContextLost()) return;
+    const mx = overrideMouseX ?? mouseX;
+    const my = overrideMouseY ?? mouseY;
+
     gl.useProgram(program);
-    if (uProgress) gl.uniform1f(uProgress, progress);
-    if (uTime) gl.uniform1f(uTime, time);
-    if (uAspect) gl.uniform1f(uAspect, currentAspect);
-    if (uMouse) gl.uniform2f(uMouse, mouseX, mouseY);
-    if (uTransparentBg) gl.uniform1f(uTransparentBg, 1.0);
+    if (uProgress !== null) gl.uniform1f(uProgress, progress);
+    if (uTime !== null) gl.uniform1f(uTime, time);
+    if (uMouse !== null) gl.uniform2f(uMouse, mx, my);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
 
@@ -221,9 +249,9 @@ export function createIntroRevealRenderer(
   draw(0, 0);
   return {
     isSoftwareGl,
-    draw,
     getAspect: () => currentAspect,
     getMouse: () => ({ x: mouseX, y: mouseY }),
+    draw,
     afterDraw,
     resize,
     dispose,

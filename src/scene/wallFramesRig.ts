@@ -362,16 +362,14 @@ function createFallbackPrintTexture(bgHex: string): THREE.CanvasTexture {
   return tex;
 }
 
-function createProceduralArtworkTexture(
-  id: Extract<ArtworkSource, { kind: 'procedural' }>['id'],
+type ProceduralArtworkId = Extract<ArtworkSource, { kind: 'procedural' }>['id'];
+
+function paintProceduralArtwork(
+  ctx: CanvasRenderingContext2D,
+  id: ProceduralArtworkId,
   w: number,
   h: number,
-  maxAniso: number,
-): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
+): void {
 
   const paintPaperGrain = (tint = 'rgba(110, 76, 88, 0.03)') => {
     ctx.fillStyle = tint;
@@ -725,12 +723,6 @@ function createProceduralArtworkTexture(
 
     paintPaperGrain();
   }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(maxAniso, 8);
-  tex.needsUpdate = true;
-  return tex;
 }
 
 /**
@@ -978,6 +970,44 @@ export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigCo
     bucket.geos.push(geo);
   };
 
+  // Shared procedural artwork atlas (3 cols x 2 rows, full native pixel resolution per print with 6px padding).
+  // Merges all 6 procedural wall art planes into 1 mesh, 1 material, and 1 CanvasTexture (saving 10 draw calls/frame).
+  const ATLAS_COLS = 3;
+  const ATLAS_CELL_W = 680;
+  const ATLAS_CELL_H = 680;
+  const ATLAS_PAD = 6;
+  const ATLAS_W = ATLAS_COLS * (ATLAS_CELL_W + ATLAS_PAD * 2);
+  const ATLAS_H = 2 * (ATLAS_CELL_H + ATLAS_PAD * 2);
+  const proceduralAtlasCanvas = document.createElement('canvas');
+  proceduralAtlasCanvas.width = ATLAS_W;
+  proceduralAtlasCanvas.height = ATLAS_H;
+  const proceduralAtlasCtx = proceduralAtlasCanvas.getContext('2d')!;
+  proceduralAtlasCtx.fillStyle = '#f4ebe2';
+  proceduralAtlasCtx.fillRect(0, 0, ATLAS_W, ATLAS_H);
+
+  const proceduralAtlasTex = track(new THREE.CanvasTexture(proceduralAtlasCanvas));
+  proceduralAtlasTex.colorSpace = THREE.SRGBColorSpace;
+  proceduralAtlasTex.anisotropy = Math.min(maxAniso, 8);
+  proceduralAtlasTex.needsUpdate = true;
+
+  const proceduralAtlasMat = track(
+    new THREE.MeshLambertMaterial({
+      name: 'wall_art_procedural_atlas',
+      map: proceduralAtlasTex,
+      color: linearHex(0xffffff),
+      emissive: linearHex(0xffffff),
+      emissiveMap: proceduralAtlasTex,
+      emissiveIntensity: 0.24,
+    }),
+  );
+
+  let nextProceduralSlot = 0;
+  const proceduralArtGeos: THREE.BufferGeometry[] = [];
+  let remainingProceduralPaints = 0;
+  for (let i = 0; i < FRAME_SPECS.length; i++) {
+    if (FRAME_SPECS[i].artwork.kind === 'procedural') remainingProceduralPaints += 1;
+  }
+
   const buildFrameAssembly = (spec: FramePlacementSpec) => {
     // Position flush on the corresponding room wall with +Z of frame facing into the room
     const wallMountOffset = 0.0015;
@@ -1099,50 +1129,57 @@ export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigCo
       0.0095,
     );
 
-    // 4. Artwork print plane (mounts lightweight placeholder immediately, then upgrades 1 artwork per idle frame)
-    const fallbackColor = spec.artwork.kind === 'url' ? spec.artwork.bgFallback : '#f4ebe2';
-    const artTex: THREE.Texture = track(createFallbackPrintTexture(fallbackColor));
-
-    const artMat = track(
-      new THREE.MeshLambertMaterial({
-        name: `wall_art_${spec.id}`,
-        map: artTex,
-        color: linearHex(0xffffff),
-        emissive: linearHex(0xffffff),
-        emissiveMap: artTex,
-        emissiveIntensity: 0.24,
-      }),
-    );
-
-    const artGeo = track(new THREE.PlaneGeometry(artW, artH));
-    artGeo.translate(0, 0, 0.0118);
-    const artMesh = new THREE.Mesh(artGeo, artMat);
-    artMesh.name = `wall_art_${spec.id}`;
-    artMesh.position.copy(tmpFramePos);
-    artMesh.rotation.y = rotY;
-    group.add(artMesh);
-    registerSolidMesh(artMesh);
-
+    // 4. Artwork print plane
     if (spec.artwork.kind === 'procedural') {
       const procArtwork = spec.artwork;
+      const slot = nextProceduralSlot++;
+      const col = slot % ATLAS_COLS;
+      const row = Math.floor(slot / ATLAS_COLS);
+      const cellOx = col * (ATLAS_CELL_W + ATLAS_PAD * 2) + ATLAS_PAD;
+      const cellOy = row * (ATLAS_CELL_H + ATLAS_PAD * 2) + ATLAS_PAD;
+
+      const uMin = cellOx / ATLAS_W;
+      const uMax = (cellOx + procArtwork.w) / ATLAS_W;
+      const vTop = 1 - cellOy / ATLAS_H;
+      const vBot = 1 - (cellOy + procArtwork.h) / ATLAS_H;
+
+      const planeGeo = new THREE.PlaneGeometry(artW, artH);
+      const uvAttr = planeGeo.attributes.uv as THREE.BufferAttribute;
+      for (let i = 0; i < uvAttr.count; i++) {
+        const u = uvAttr.getX(i);
+        const v = uvAttr.getY(i);
+        uvAttr.setXY(i, uMin + u * (uMax - uMin), vBot + v * (vTop - vBot));
+      }
+      uvAttr.needsUpdate = true;
+
+      tmpPartMat.makeTranslation(0, 0, 0.0118);
+      tmpPartMat.premultiply(tmpFrameMat);
+      planeGeo.applyMatrix4(tmpPartMat);
+      proceduralArtGeos.push(planeGeo);
+
       artworkReadyPromises.push(
         new Promise<void>((resolve) => {
           enqueueFrameTask(() => {
             try {
               if (!disposed) {
-                const procTex = track(
-                  createProceduralArtworkTexture(
-                    procArtwork.id,
-                    procArtwork.w,
-                    procArtwork.h,
-                    maxAniso,
-                  ),
+                proceduralAtlasCtx.save();
+                proceduralAtlasCtx.beginPath();
+                proceduralAtlasCtx.rect(cellOx, cellOy, procArtwork.w, procArtwork.h);
+                proceduralAtlasCtx.clip();
+                proceduralAtlasCtx.translate(cellOx, cellOy);
+                paintProceduralArtwork(
+                  proceduralAtlasCtx,
+                  procArtwork.id,
+                  procArtwork.w,
+                  procArtwork.h,
                 );
-                onTextureReady?.(procTex);
-                artMat.map = procTex;
-                artMat.emissiveMap = procTex;
-                artMat.needsUpdate = true;
-                artTex.dispose();
+                proceduralAtlasCtx.restore();
+
+                remainingProceduralPaints -= 1;
+                if (remainingProceduralPaints <= 0) {
+                  proceduralAtlasTex.needsUpdate = true;
+                  onTextureReady?.(proceduralAtlasTex);
+                }
               }
             } finally {
               resolve();
@@ -1152,37 +1189,81 @@ export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigCo
       );
     } else {
       const targetUrl = spec.artwork.url;
-      artworkReadyPromises.push(
-        new Promise<void>((resolve) => {
-          texLoader.load(
-            targetUrl,
-            (loadedTex) => {
-              if (disposed) {
-                loadedTex.dispose();
-                resolve();
-                return;
-              }
-              loadedTex.colorSpace = THREE.SRGBColorSpace;
-              loadedTex.anisotropy = Math.min(maxAniso, 8);
-              loadedTex.needsUpdate = true;
-              track(loadedTex);
+      const cachedImg = THREE.Cache.get(targetUrl) as HTMLImageElement | undefined;
+      const hasCachedImg = !!(
+        cachedImg &&
+        typeof cachedImg.naturalWidth === 'number' &&
+        cachedImg.naturalWidth > 0
+      );
 
-              onTextureReady?.(loadedTex);
-              artMat.map = loadedTex;
-              artMat.emissiveMap = loadedTex;
-              artMat.needsUpdate = true;
-              artTex.dispose();
-              onAssetLoaded?.();
-              resolve();
-            },
-            undefined,
-            (err) => {
-              console.error(`Failed to load wall print ${targetUrl}:`, err);
-              resolve();
-            },
-          );
+      let initialTex: THREE.Texture;
+      let fallbackTex: THREE.CanvasTexture | null = null;
+      if (hasCachedImg) {
+        const tex = new THREE.Texture(cachedImg);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = Math.min(maxAniso, 8);
+        tex.needsUpdate = true;
+        initialTex = track(tex);
+        onTextureReady?.(initialTex);
+      } else {
+        fallbackTex = track(createFallbackPrintTexture(spec.artwork.bgFallback));
+        initialTex = fallbackTex;
+      }
+
+      const artMat = track(
+        new THREE.MeshLambertMaterial({
+          name: `wall_art_${spec.id}`,
+          map: initialTex,
+          color: linearHex(0xffffff),
+          emissive: linearHex(0xffffff),
+          emissiveMap: initialTex,
+          emissiveIntensity: 0.24,
         }),
       );
+
+      const artGeo = track(new THREE.PlaneGeometry(artW, artH));
+      artGeo.translate(0, 0, 0.0118);
+      const artMesh = new THREE.Mesh(artGeo, artMat);
+      artMesh.name = `wall_art_${spec.id}`;
+      artMesh.position.copy(tmpFramePos);
+      artMesh.rotation.y = rotY;
+      group.add(artMesh);
+      registerSolidMesh(artMesh);
+
+      if (fallbackTex) {
+        const toDisposeFallback = fallbackTex;
+        artworkReadyPromises.push(
+          new Promise<void>((resolve) => {
+            texLoader.load(
+              targetUrl,
+              (loadedTex) => {
+                if (disposed) {
+                  loadedTex.dispose();
+                  resolve();
+                  return;
+                }
+                loadedTex.colorSpace = THREE.SRGBColorSpace;
+                loadedTex.anisotropy = Math.min(maxAniso, 8);
+                loadedTex.needsUpdate = true;
+                track(loadedTex);
+
+                onTextureReady?.(loadedTex);
+                artMat.map = loadedTex;
+                artMat.emissiveMap = loadedTex;
+                artMat.needsUpdate = true;
+                toDisposeFallback.dispose();
+                onAssetLoaded?.();
+                resolve();
+              },
+              undefined,
+              (err) => {
+                console.error(`Failed to load wall print ${targetUrl}:`, err);
+                resolve();
+              },
+            );
+          }),
+        );
+      }
     }
 
     // 5. Subtle glazed acrylic sheen over the inner opening (excluded from outline pass)
@@ -1199,6 +1280,21 @@ export function createWallFramesRig(opts: WallFramesRigOptions): WallFramesRigCo
 
   for (let i = 0; i < FRAME_SPECS.length; i++) {
     buildFrameAssembly(FRAME_SPECS[i]);
+  }
+
+  // Merge all 6 procedural artwork planes into a single atlas-textured draw call
+  if (proceduralArtGeos.length > 0) {
+    const mergedProcArtGeo = mergeGeometries(proceduralArtGeos, false);
+    for (let i = 0; i < proceduralArtGeos.length; i++) {
+      proceduralArtGeos[i].dispose();
+    }
+    if (mergedProcArtGeo) {
+      track(mergedProcArtGeo);
+      const mergedProcArtMesh = new THREE.Mesh(mergedProcArtGeo, proceduralAtlasMat);
+      mergedProcArtMesh.name = 'wall_art_procedural_merged';
+      group.add(mergedProcArtMesh);
+      registerSolidMesh(mergedProcArtMesh);
+    }
   }
 
   // Merge all static frame components by shared material to eliminate ~107 redundant draw calls

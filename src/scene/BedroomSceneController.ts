@@ -269,6 +269,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
     this.idleSettledFrames = 0;
     if (invalidateMirrors) {
       this.planarMirrors?.invalidate();
+      this.postProcess.invalidateGeometryBuffers();
     }
     this.wakeFromSoftwareIdle();
   }
@@ -895,6 +896,11 @@ export class BedroomSceneController implements BedroomSceneHandle {
       this.secondaryTimerIds.push(id);
     };
 
+    // Pre-warm desktop monitor app icons & cached base layer after first interaction
+    scheduleIdleStep(120, () => {
+      this.monitorOS?.warmIcons();
+    });
+
     // Pre-initialize & warm off-screen interactive Contacts smartphone rig cleanly in background
     scheduleIdleStep(220, () => {
       void this.ensurePhoneRig();
@@ -969,6 +975,16 @@ export class BedroomSceneController implements BedroomSceneHandle {
           this.wallFramesRig?.waitReady(),
         ]);
         if (this.disposed) return;
+
+        // Exclude non-depth-writing transparent props from Pass 2 (normalRT) so they never pollute outlines
+        if (this.kotatsuRig?.steamMesh) {
+          this.normalPassHidden.push(this.kotatsuRig.steamMesh);
+        }
+        if (this.medicalShelfRig?.transparentMeshes.length) {
+          for (let i = 0; i < this.medicalShelfRig.transparentMeshes.length; i++) {
+            this.normalPassHidden.push(this.medicalShelfRig.transparentMeshes[i]);
+          }
+        }
 
         // Update matrices, prune shadow-map flags outside windowSun range (1.72m),
         // and freeze static scene transforms so Three.js skips redundant recomposes & PCF shadow sampling.
@@ -1046,7 +1062,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
         this.isIntroRevealing = true;
         this.introRevealSafetyTimerId = window.setTimeout(() => {
           this.notifyRevealComplete();
-        }, 3200);
+        }, this.isSoftwareGl ? 8000 : 4500);
         requestAnimationFrame(() => {
           if (!this.disposed) {
             this.callbacks.onLoaded();
@@ -1549,15 +1565,54 @@ export class BedroomSceneController implements BedroomSceneHandle {
             airconRoot.rotation.y = -Math.PI / 2;
             airconRoot.position.set(2.6435 - 0.13625 * airconScale, 2.34, 0.0);
 
+            const airconGroup = new THREE.Group();
+            airconGroup.name = 'aircon_merged_group';
+            airconRoot.updateMatrixWorld(true);
+
             const airconMatCache = new Map<string, THREE.MeshLambertMaterial>();
+            const airconMergeBuckets = new Map<THREE.MeshLambertMaterial, THREE.BufferGeometry[]>();
+            const airconDisposedMats = new Set<THREE.Material>();
+
             airconRoot.traverse((obj) => {
               const m = obj as THREE.Mesh;
-              if (!m.isMesh) return;
+              if (!m.isMesh || !m.geometry) return;
               const rawMats = Array.isArray(m.material) ? m.material : [m.material];
               const isArr = Array.isArray(m.material);
+
+              if (!isArr) {
+                const oldMat = rawMats[0] as THREE.MeshStandardMaterial | undefined;
+                const key = oldMat ? oldMat.uuid : 'default';
+                let lambert = airconMatCache.get(key);
+                if (!lambert) {
+                  lambert = new THREE.MeshLambertMaterial({
+                    name: oldMat?.name ? `aircon_${oldMat.name}` : 'aircon_mat',
+                    color: oldMat?.color ? oldMat.color.clone() : linearHex(0xe8e6df),
+                    side: THREE.DoubleSide,
+                  });
+                  airconMatCache.set(key, lambert);
+                }
+                if (oldMat) airconDisposedMats.add(oldMat);
+
+                const baked = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+                if (!baked.getAttribute('normal')) baked.computeVertexNormals();
+                for (const attrName of Object.keys(baked.attributes)) {
+                  if (attrName !== 'position' && attrName !== 'normal') {
+                    baked.deleteAttribute(attrName);
+                  }
+                }
+                baked.applyMatrix4(m.matrixWorld);
+                let bucket = airconMergeBuckets.get(lambert);
+                if (!bucket) {
+                  bucket = [];
+                  airconMergeBuckets.set(lambert, bucket);
+                }
+                bucket.push(baked);
+                m.geometry.dispose();
+                return;
+              }
+
               const litMats: THREE.Material[] = [];
               const normalMats: THREE.Material[] = [];
-
               for (let i = 0; i < rawMats.length; i++) {
                 const oldMat = rawMats[i] as THREE.MeshStandardMaterial;
                 let lambert = oldMat ? airconMatCache.get(oldMat.uuid) : undefined;
@@ -1569,24 +1624,48 @@ export class BedroomSceneController implements BedroomSceneHandle {
                   });
                   if (oldMat) airconMatCache.set(oldMat.uuid, lambert);
                 }
+                if (oldMat) airconDisposedMats.add(oldMat);
                 litMats.push(lambert);
                 normalMats.push(this.normalMatDouble);
               }
-
-              m.material = isArr ? litMats : litMats[0];
+              m.material = litMats;
               m.castShadow = false;
               m.receiveShadow = true;
+              airconGroup.add(m);
               this.meshEntries.push({
                 mesh: m,
-                isArray: isArr,
+                isArray: true,
                 litMats,
                 normalMats,
               });
             });
 
-            roomRoot.add(airconRoot);
-            airconRoot.updateMatrixWorld(true);
-            airconRoot.traverse((obj) => {
+            airconDisposedMats.forEach((mat) => mat.dispose());
+
+            let airconBatchIdx = 0;
+            for (const [lambert, geos] of airconMergeBuckets.entries()) {
+              const mergedGeo = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
+              if (geos.length > 1) {
+                for (let i = 0; i < geos.length; i++) geos[i].dispose();
+              }
+              if (!mergedGeo) continue;
+              mergedGeo.computeBoundingSphere();
+              const batchMesh = new THREE.Mesh(mergedGeo, lambert);
+              batchMesh.name = `aircon_batch_${airconBatchIdx++}`;
+              batchMesh.castShadow = false;
+              batchMesh.receiveShadow = true;
+              airconGroup.add(batchMesh);
+              this.meshEntries.push({
+                mesh: batchMesh,
+                isArray: false,
+                litMats: [lambert],
+                normalMats: [this.normalMatDouble],
+              });
+            }
+
+            roomRoot.add(airconGroup);
+            airconGroup.updateMatrixWorld(true);
+            airconGroup.traverse((obj) => {
               obj.matrixAutoUpdate = false;
             });
             this.markSceneDirty(true);
@@ -2684,7 +2763,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
     }
   }
 
-  private renderScene() {
+  private renderScene(isDynamicGeometry = true) {
     const forceDynamicMirror =
       this.isExploreMode() || (this.bookRig?.isAnimating() ?? false);
     try {
@@ -2706,6 +2785,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
       this.meshEntries,
       this.dustMotes,
       this.normalPassHidden,
+      isDynamicGeometry,
     );
   }
 
@@ -2796,6 +2876,9 @@ export class BedroomSceneController implements BedroomSceneHandle {
     const monPowerState = this.monitorOS?.getPowerState() ?? 'off';
 
     if (plan.shouldRender3D) {
+      const wasBookAnimating = this.bookRig?.isAnimating() ?? false;
+      const wasPhoneActive = this.isPhoneBlockingMonitor();
+      const wasCamFlying = this.camFly !== null;
       this.moteMat.uniforms.uTime.value = nowSec;
       this.kotatsuRig?.update(nowSec);
       this.bookRig?.update(dt);
@@ -2813,7 +2896,15 @@ export class BedroomSceneController implements BedroomSceneHandle {
           isMirrorVisible,
         );
       }
-      this.renderScene();
+      const isDynamicGeometry =
+        this.isExploreMode() ||
+        wasBookAnimating ||
+        (this.bookRig?.isAnimating() ?? false) ||
+        wasPhoneActive ||
+        this.isPhoneBlockingMonitor() ||
+        wasCamFlying ||
+        this.camFly !== null;
+      this.renderScene(isDynamicGeometry);
       this.sceneDirty = false;
     } else if (!this.isOccluded && monPowerState !== 'off') {
       const isMirrorVisible =

@@ -27,33 +27,40 @@ interface CornerPropsRigOptions {
 const BUNNY_SLIPPERS_GLB_URL = '/assets/models/bunny_slippers.glb';
 const HOUSE_SLIPPERS_GLB_URL = '/assets/models/house_slippers.glb';
 
+const woodGrainCanvasCache = new Map<string, HTMLCanvasElement>();
+
 export function createWoodGrainTexture(
   baseHex: string,
   grainHex: string,
   maxAniso: number,
 ): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = baseHex;
-  ctx.fillRect(0, 0, size, size);
+  const cacheKey = `${baseHex}|${grainHex}`;
+  let canvas = woodGrainCanvasCache.get(cacheKey);
+  if (!canvas) {
+    const size = 256;
+    canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, size, size);
 
-  ctx.strokeStyle = grainHex;
-  for (let i = 0; i < 42; i++) {
-    const y = (i / 42) * size + (i % 3) * 1.4;
-    ctx.globalAlpha = 0.08 + (i % 4) * 0.035;
-    ctx.lineWidth = 1.2 + (i % 3) * 0.6;
-    ctx.beginPath();
-    for (let x = 0; x <= size; x += 16) {
-      const wave = Math.sin((x / size) * Math.PI * 2 + i * 0.7) * 2.5;
-      if (x === 0) ctx.moveTo(x, y + wave);
-      else ctx.lineTo(x, y + wave);
+    ctx.strokeStyle = grainHex;
+    for (let i = 0; i < 42; i++) {
+      const y = (i / 42) * size + (i % 3) * 1.4;
+      ctx.globalAlpha = 0.08 + (i % 4) * 0.035;
+      ctx.lineWidth = 1.2 + (i % 3) * 0.6;
+      ctx.beginPath();
+      for (let x = 0; x <= size; x += 16) {
+        const wave = Math.sin((x / size) * Math.PI * 2 + i * 0.7) * 2.5;
+        if (x === 0) ctx.moveTo(x, y + wave);
+        else ctx.lineTo(x, y + wave);
+      }
+      ctx.stroke();
     }
-    ctx.stroke();
+    ctx.globalAlpha = 1;
+    woodGrainCanvasCache.set(cacheKey, canvas);
   }
-  ctx.globalAlpha = 1;
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -750,22 +757,230 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
   const chessPlayY = boardThick + 0.0025;
   const sqPitch = 0.236 / 8;
 
-  // Shared miniature sculpted chess piece part geometries
-  const pBaseGeo = trackTempGeo(new THREE.CylinderGeometry(0.0082, 0.0096, 0.0045, 10));
-  const pPawnBodyGeo = trackTempGeo(new THREE.CylinderGeometry(0.0038, 0.0068, 0.015, 10));
-  const pPawnHeadGeo = trackTempGeo(new THREE.SphereGeometry(0.0050, 10, 8));
-  const pRookBodyGeo = trackTempGeo(new THREE.CylinderGeometry(0.0056, 0.0072, 0.020, 10));
-  const pRookCapGeo = trackTempGeo(new THREE.CylinderGeometry(0.0068, 0.0062, 0.0065, 10));
-  const pBishopBodyGeo = trackTempGeo(new THREE.CylinderGeometry(0.0036, 0.0072, 0.024, 10));
-  const pBishopHeadGeo = trackTempGeo(new THREE.ConeGeometry(0.0052, 0.010, 10));
-  const pKnightNeckGeo = trackTempGeo(new THREE.BoxGeometry(0.0075, 0.020, 0.0105));
-  const pKnightMuzzleGeo = trackTempGeo(new THREE.BoxGeometry(0.0068, 0.0075, 0.012));
-  const pRoyalBodyGeo = trackTempGeo(new THREE.CylinderGeometry(0.0044, 0.0078, 0.029, 10));
-  const pQueenCrownGeo = trackTempGeo(new THREE.SphereGeometry(0.0060, 10, 8));
-  const pKingCrossVGeo = trackTempGeo(new THREE.BoxGeometry(0.0026, 0.0085, 0.0026));
-  const pKingCrossHGeo = trackTempGeo(new THREE.BoxGeometry(0.0068, 0.0024, 0.0026));
+  // Shared sculpted Staunton chess piece geometries (all bottom-centered at y = 0)
+  const normalizeForMerge = (geo: THREE.BufferGeometry): THREE.BufferGeometry => {
+    const out = geo.index ? geo.toNonIndexed() : geo.clone();
+    if (!out.getAttribute('normal')) {
+      out.computeVertexNormals();
+    }
+    if (!out.getAttribute('uv')) {
+      const count = out.getAttribute('position').count;
+      out.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+    }
+    return out;
+  };
+
+  const buildLatheGeo = (profile: ReadonlyArray<readonly [number, number]>, segs = 16) => {
+    const pts = profile.map(([r, y]) => new THREE.Vector2(r, y));
+    return new THREE.LatheGeometry(pts, segs);
+  };
+
+  const mergePieceParts = (parts: THREE.BufferGeometry[]): THREE.BufferGeometry => {
+    const normalized = parts.map((p) => {
+      const n = normalizeForMerge(p);
+      p.dispose();
+      return n;
+    });
+    const merged = mergeGeometries(normalized, false);
+    for (let i = 0; i < normalized.length; i++) {
+      normalized[i].dispose();
+    }
+    if (!merged) {
+      throw new Error('Failed to merge sculpted chess piece geometry');
+    }
+    return trackTempGeo(merged);
+  };
+
+  // 1. Staunton Pawn (height 0.0285m, base r = 0.0080m)
+  const pPawnGeo = mergePieceParts([
+    buildLatheGeo([
+      [0.0, 0.0],
+      [0.0080, 0.0],
+      [0.0080, 0.0020],
+      [0.0072, 0.0032],
+      [0.0056, 0.0044],
+      [0.0062, 0.0054],
+      [0.0050, 0.0068],
+      [0.0038, 0.0115],
+      [0.0030, 0.0162],
+      [0.0048, 0.0174],
+      [0.0048, 0.0184],
+      [0.0029, 0.0193],
+      [0.0041, 0.0205],
+      [0.0048, 0.0226],
+      [0.0046, 0.0250],
+      [0.0035, 0.0270],
+      [0.0018, 0.0282],
+      [0.0, 0.0285],
+    ]),
+  ]);
+
+  // 2. Staunton Rook with crenellated parapet battlements (height 0.0330m, base r = 0.0090m)
+  const rookParts: THREE.BufferGeometry[] = [
+    buildLatheGeo([
+      [0.0, 0.0],
+      [0.0090, 0.0],
+      [0.0090, 0.0024],
+      [0.0081, 0.0038],
+      [0.0064, 0.0052],
+      [0.0070, 0.0062],
+      [0.0059, 0.0078],
+      [0.0052, 0.0145],
+      [0.0046, 0.0218],
+      [0.0061, 0.0230],
+      [0.0055, 0.0242],
+      [0.0069, 0.0256],
+      [0.0069, 0.0286],
+      [0.0046, 0.0286],
+      [0.0046, 0.0274],
+      [0.0, 0.0274],
+    ]),
+  ];
+  for (let b = 0; b < 6; b++) {
+    const ang = (b / 6) * Math.PI * 2;
+    const merlon = new THREE.BoxGeometry(0.0026, 0.0046, 0.0024);
+    merlon.rotateY(-ang);
+    merlon.translate(Math.cos(ang) * 0.0056, 0.0307, Math.sin(ang) * 0.0056);
+    rookParts.push(merlon);
+  }
+  const pRookGeo = mergePieceParts(rookParts);
+
+  // 3. Staunton Knight with turned pedestal + beveled sculpted horse head (height 0.0352m, base r = 0.0092m)
+  const knightShape = new THREE.Shape();
+  knightShape.moveTo(-0.0054, 0.0074);
+  knightShape.lineTo(0.0052, 0.0074);
+  knightShape.bezierCurveTo(0.0060, 0.0118, 0.0044, 0.0166, 0.0026, 0.0204);
+  knightShape.quadraticCurveTo(0.0056, 0.0198, 0.0084, 0.0188);
+  knightShape.quadraticCurveTo(0.0099, 0.0196, 0.0093, 0.0222);
+  knightShape.quadraticCurveTo(0.0072, 0.0258, 0.0045, 0.0294);
+  knightShape.lineTo(0.0024, 0.0352);
+  knightShape.lineTo(-0.0005, 0.0322);
+  knightShape.bezierCurveTo(-0.0054, 0.0316, -0.0084, 0.0242, -0.0074, 0.0158);
+  knightShape.quadraticCurveTo(-0.0066, 0.0110, -0.0054, 0.0074);
+  const knightExtrudeDepth = 0.0052;
+  const knightHeadGeo = new THREE.ExtrudeGeometry(knightShape, {
+    depth: knightExtrudeDepth,
+    bevelEnabled: true,
+    bevelThickness: 0.0016,
+    bevelSize: 0.0012,
+    bevelSegments: 2,
+    curveSegments: 10,
+  });
+  knightHeadGeo.translate(0, 0, -knightExtrudeDepth * 0.5);
+  // Rotate so 2D +X (muzzle forward) points along local +Z and thickness is symmetrical along X
+  knightHeadGeo.rotateY(-Math.PI * 0.5);
+  const pKnightGeo = mergePieceParts([
+    buildLatheGeo([
+      [0.0, 0.0],
+      [0.0092, 0.0],
+      [0.0092, 0.0024],
+      [0.0082, 0.0038],
+      [0.0064, 0.0054],
+      [0.0071, 0.0068],
+      [0.0065, 0.0086],
+      [0.0, 0.0086],
+    ]),
+    knightHeadGeo,
+  ]);
+
+  // 4. Staunton Bishop with teardrop mitre + top finial pip (height 0.0392m, base r = 0.0092m)
+  const pBishopGeo = mergePieceParts([
+    buildLatheGeo([
+      [0.0, 0.0],
+      [0.0092, 0.0],
+      [0.0092, 0.0024],
+      [0.0081, 0.0039],
+      [0.0062, 0.0054],
+      [0.0068, 0.0065],
+      [0.0054, 0.0082],
+      [0.0040, 0.0155],
+      [0.0033, 0.0212],
+      [0.0058, 0.0226],
+      [0.0058, 0.0238],
+      [0.0034, 0.0249],
+      [0.0051, 0.0272],
+      [0.0059, 0.0300],
+      [0.0052, 0.0330],
+      [0.0032, 0.0354],
+      [0.0015, 0.0365],
+      [0.0022, 0.0376],
+      [0.0018, 0.0387],
+      [0.0, 0.0392],
+    ]),
+  ]);
+
+  // 5. Staunton Queen with flared coronet + rim pearls + orb finial (height 0.0438m, base r = 0.0100m)
+  const queenParts: THREE.BufferGeometry[] = [
+    buildLatheGeo([
+      [0.0, 0.0],
+      [0.0100, 0.0],
+      [0.0100, 0.0026],
+      [0.0089, 0.0042],
+      [0.0068, 0.0058],
+      [0.0075, 0.0070],
+      [0.0060, 0.0088],
+      [0.0045, 0.0170],
+      [0.0036, 0.0254],
+      [0.0066, 0.0268],
+      [0.0066, 0.0282],
+      [0.0038, 0.0294],
+      [0.0052, 0.0332],
+      [0.0070, 0.0376],
+      [0.0058, 0.0384],
+      [0.0042, 0.0396],
+      [0.0018, 0.0404],
+      [0.0027, 0.0418],
+      [0.0022, 0.0432],
+      [0.0, 0.0438],
+    ]),
+  ];
+  for (let p = 0; p < 8; p++) {
+    const ang = (p / 8) * Math.PI * 2;
+    const pearl = new THREE.SphereGeometry(0.0014, 7, 6);
+    pearl.translate(Math.cos(ang) * 0.0063, 0.0386, Math.sin(ang) * 0.0063);
+    queenParts.push(pearl);
+  }
+  const pQueenGeo = mergePieceParts(queenParts);
+
+  // 6. Staunton King with flared imperial crown + seated royal cross (height 0.0492m, base r = 0.0106m)
+  const kingCrossV = new THREE.BoxGeometry(0.0024, 0.0082, 0.0024);
+  kingCrossV.translate(0, 0.0451, 0);
+  const kingCrossH = new THREE.BoxGeometry(0.0066, 0.0022, 0.0024);
+  kingCrossH.translate(0, 0.0462, 0);
+  const pKingGeo = mergePieceParts([
+    buildLatheGeo([
+      [0.0, 0.0],
+      [0.0106, 0.0],
+      [0.0106, 0.0028],
+      [0.0094, 0.0045],
+      [0.0072, 0.0062],
+      [0.0080, 0.0075],
+      [0.0064, 0.0094],
+      [0.0048, 0.0185],
+      [0.0039, 0.0276],
+      [0.0072, 0.0292],
+      [0.0072, 0.0306],
+      [0.0042, 0.0320],
+      [0.0058, 0.0358],
+      [0.0073, 0.0394],
+      [0.0056, 0.0408],
+      [0.0024, 0.0414],
+      [0.0, 0.0415],
+    ]),
+    kingCrossV,
+    kingCrossH,
+  ]);
 
   type ChessPieceKind = 'pawn' | 'rook' | 'knight' | 'bishop' | 'queen' | 'king';
+  const pieceGeos: Record<ChessPieceKind, THREE.BufferGeometry> = {
+    pawn: pPawnGeo,
+    rook: pRookGeo,
+    knight: pKnightGeo,
+    bishop: pBishopGeo,
+    queen: pQueenGeo,
+    king: pKingGeo,
+  };
+
   const placeChessPiece = (
     parent: THREE.Object3D,
     kind: ChessPieceKind,
@@ -776,57 +991,10 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
     rotY = 0,
     tiltZ = 0,
   ) => {
-    const piece = new THREE.Group();
-    piece.position.set(px, py, pz);
-    piece.rotation.set(0, rotY, tiltZ);
-
-    const base = new THREE.Mesh(pBaseGeo, mat);
-    base.position.y = 0.00225;
-    piece.add(base);
-
-    if (kind === 'pawn') {
-      const body = new THREE.Mesh(pPawnBodyGeo, mat);
-      body.position.y = 0.012;
-      const head = new THREE.Mesh(pPawnHeadGeo, mat);
-      head.position.y = 0.0225;
-      piece.add(body, head);
-    } else if (kind === 'rook') {
-      const body = new THREE.Mesh(pRookBodyGeo, mat);
-      body.position.y = 0.0145;
-      const cap = new THREE.Mesh(pRookCapGeo, mat);
-      cap.position.y = 0.027;
-      piece.add(body, cap);
-    } else if (kind === 'knight') {
-      const neck = new THREE.Mesh(pKnightNeckGeo, mat);
-      neck.position.set(0, 0.014, 0);
-      neck.rotation.x = 0.22;
-      const muzzle = new THREE.Mesh(pKnightMuzzleGeo, mat);
-      muzzle.position.set(0, 0.025, 0.0038);
-      muzzle.rotation.x = 0.32;
-      piece.add(neck, muzzle);
-    } else if (kind === 'bishop') {
-      const body = new THREE.Mesh(pBishopBodyGeo, mat);
-      body.position.y = 0.0165;
-      const head = new THREE.Mesh(pBishopHeadGeo, mat);
-      head.position.y = 0.0325;
-      piece.add(body, head);
-    } else if (kind === 'queen') {
-      const body = new THREE.Mesh(pRoyalBodyGeo, mat);
-      body.position.y = 0.019;
-      const crown = new THREE.Mesh(pQueenCrownGeo, mat);
-      crown.position.y = 0.0375;
-      piece.add(body, crown);
-    } else {
-      const body = new THREE.Mesh(pRoyalBodyGeo, mat);
-      body.position.y = 0.019;
-      const cv = new THREE.Mesh(pKingCrossVGeo, mat);
-      cv.position.y = 0.0375;
-      const ch = new THREE.Mesh(pKingCrossHGeo, mat);
-      ch.position.y = 0.0385;
-      piece.add(body, cv, ch);
-    }
-
-    parent.add(piece);
+    const mesh = new THREE.Mesh(pieceGeos[kind], mat);
+    mesh.position.set(px, py, pz);
+    mesh.rotation.set(0, rotY, tiltZ);
+    parent.add(mesh);
   };
 
   // Place a natural mid-game position across the 8x8 board (White on -X side, Black on +X side)
@@ -868,10 +1036,22 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
     );
   }
 
-  // Two captured pieces sitting casually beside the chessboard on the cabinet top
-  placeChessPiece(cabinetGroup, 'pawn', darkPieceMat, -0.115, totalCabH, 0.018, 0.4);
-  placeChessPiece(cabinetGroup, 'knight', ivoryPieceMat, 0.095, totalCabH, 0.016, 1.1);
-  placeChessPiece(cabinetGroup, 'pawn', ivoryPieceMat, -0.092, totalCabH, 0.025, 0.0, Math.PI * 0.5);
+  // Three captured pieces sitting neatly in the open strip between chessboard (Z <= -0.005) and cards (Z >= 0.066)
+  // Zero overlaps: standing dark pawn, fallen ivory pawn resting flush on the wood, standing ivory knight
+  placeChessPiece(cabinetGroup, 'pawn', darkPieceMat, -0.118, totalCabH, 0.028, 0.4);
+  const fallenPawnTiltZ = Math.PI * 0.5 + Math.atan2(0.0080 - 0.0048, 0.0235);
+  const fallenPawnLiftY = 0.0080 * Math.sin(fallenPawnTiltZ);
+  placeChessPiece(
+    cabinetGroup,
+    'pawn',
+    ivoryPieceMat,
+    -0.048,
+    totalCabH + fallenPawnLiftY,
+    0.036,
+    0.42,
+    fallenPawnTiltZ,
+  );
+  placeChessPiece(cabinetGroup, 'knight', ivoryPieceMat, 0.098, totalCabH, 0.032, 1.15);
 
   // Messy scattered playing cards on the +Z side of the cabinet top (Z = +0.05..+0.36)
   type CardTile = 'aceSpades' | 'queenHearts' | 'kingDiamonds' | 'back';
@@ -1199,9 +1379,20 @@ export function createCornerPropsRig(opts: CornerPropsRigOptions): CornerPropsRi
   group.remove(towerFanGroup);
 
   for (const bucket of propsBuckets.values()) {
-    const mergedGeo = mergeGeometries(bucket.geos, false);
-    for (let i = 0; i < bucket.geos.length; i++) {
-      bucket.geos[i].dispose();
+    const hasNonIndexed = bucket.geos.some((g) => g.index === null);
+    const hasIndexed = bucket.geos.some((g) => g.index !== null);
+    const readyGeos =
+      hasNonIndexed && hasIndexed
+        ? bucket.geos.map((g) => {
+            if (!g.index) return g;
+            const nonIdx = g.toNonIndexed();
+            g.dispose();
+            return nonIdx;
+          })
+        : bucket.geos;
+    const mergedGeo = mergeGeometries(readyGeos, false);
+    for (let i = 0; i < readyGeos.length; i++) {
+      readyGeos[i].dispose();
     }
     if (!mergedGeo) continue;
     track(mergedGeo);

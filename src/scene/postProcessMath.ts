@@ -90,3 +90,49 @@ export function selectDeferredPrefetchEntries<T extends PrefetchCandidate>(
   }
   return result;
 }
+
+export interface GeometryBufferCacheInput {
+  buffersValid: boolean;
+  isDynamicGeometry: boolean;
+  meshEntriesCount: number;
+  cachedMeshEntriesCount: number;
+  cameraFov: number;
+  cachedCameraFov: number;
+  cameraAspect: number;
+  cachedCameraAspect: number;
+  cameraMatrixElements: ArrayLike<number>;
+  cachedMatrixElements: ArrayLike<number>;
+  epsilon?: number;
+}
+
+/**
+ * Determines whether the cached view-space normal buffer (`normalRT`) and half-res
+ * bilateral SSAO buffer (`aoRT_B`) can be reused losslessly on the current frame.
+ *
+ * When the camera transform/projection and all depth-writing solid geometry are
+ * unchanged (only non-depth-writing dust motes, teacup steam, or 2D monitor canvas
+ * pixels animate), `normalRT` and `aoRT_B` are bit-for-bit identical to the
+ * previous frame and Passes 2, 2a, and 2b can be skipped safely.
+ */
+export function canReuseGeometryBuffers(input: GeometryBufferCacheInput): boolean {
+  if (!input.buffersValid || input.isDynamicGeometry) return false;
+  if (input.meshEntriesCount <= 0 || input.meshEntriesCount !== input.cachedMeshEntriesCount) {
+    return false;
+  }
+  const eps = input.epsilon ?? 1e-5;
+  if (
+    Math.abs(input.cameraFov - input.cachedCameraFov) > eps ||
+    Math.abs(input.cameraAspect - input.cachedCameraAspect) > eps
+  ) {
+    return false;
+  }
+  const cur = input.cameraMatrixElements;
+  const prev = input.cachedMatrixElements;
+  for (let i = 0; i < 16; i++) {
+    if (Math.abs(cur[i] - prev[i]) > eps) {
+      return false;
+    }
+  }
+  return true;
+}
+

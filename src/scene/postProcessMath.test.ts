@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyFoldedAoRotRad,
+  canReuseGeometryBuffers,
   evaluateAoTapBranchless,
   isSkyPackedDepthHi,
   packAoDepthHi,
@@ -82,5 +83,60 @@ describe('postProcessMath lossless shader & prefetch equivalences', () => {
       selected.map((e) => e.href),
       ['/assets/diary/about.webp', '/assets/desktop/icon-chemquest.webp'],
     );
+  });
+
+  it('canReuseGeometryBuffers returns true only when camera, projection, and static geometry match', () => {
+    const identity = [
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 1,
+    ];
+    const baseInput = {
+      buffersValid: true,
+      isDynamicGeometry: false,
+      meshEntriesCount: 42,
+      cachedMeshEntriesCount: 42,
+      cameraFov: 40,
+      cachedCameraFov: 40,
+      cameraAspect: 16 / 9,
+      cachedCameraAspect: 16 / 9,
+      cameraMatrixElements: identity,
+      cachedMatrixElements: [...identity],
+    };
+
+    assert.equal(canReuseGeometryBuffers(baseInput), true);
+
+    // Floating-point jitter below epsilon still hits cache
+    const tinyJitter = [...identity];
+    tinyJitter[12] += 1e-7;
+    assert.equal(
+      canReuseGeometryBuffers({
+        ...baseInput,
+        cameraFov: 40 + 1e-7,
+        cameraAspect: 16 / 9 - 1e-7,
+        cameraMatrixElements: tinyJitter,
+      }),
+      true,
+    );
+
+    // Any invalidation condition forces a fresh Pass 2 + SSAO render
+    assert.equal(canReuseGeometryBuffers({ ...baseInput, buffersValid: false }), false);
+    assert.equal(canReuseGeometryBuffers({ ...baseInput, isDynamicGeometry: true }), false);
+    assert.equal(canReuseGeometryBuffers({ ...baseInput, meshEntriesCount: 0, cachedMeshEntriesCount: 0 }), false);
+    assert.equal(canReuseGeometryBuffers({ ...baseInput, meshEntriesCount: 43 }), false);
+    assert.equal(canReuseGeometryBuffers({ ...baseInput, cameraFov: 40.01 }), false);
+    assert.equal(canReuseGeometryBuffers({ ...baseInput, cameraAspect: 16 / 9 + 0.001 }), false);
+
+    // Any change across the 16-element camera matrix invalidates cache
+    for (let idx = 0; idx < 16; idx++) {
+      const moved = [...identity];
+      moved[idx] += 1e-4;
+      assert.equal(
+        canReuseGeometryBuffers({ ...baseInput, cameraMatrixElements: moved }),
+        false,
+        `expected cache miss when matrix element ${idx} changed`,
+      );
+    }
   });
 });

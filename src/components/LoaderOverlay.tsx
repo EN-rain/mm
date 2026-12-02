@@ -10,11 +10,14 @@ interface LoaderOverlayProps {
   onRevealComplete?: () => void;
 }
 
+const LOADING_BACKDROP_GRADIENT =
+  'radial-gradient(ellipse 96% 110% at 18% 15%, rgba(255, 239, 241, 0.58) 0%, rgba(246, 216, 226, 0.96) 54%, #edd0dc 100%), #f6d8e2';
+
 export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOverlayProps) {
   const clamped = Math.max(0, Math.min(100, Math.floor(progress)));
   const loadingRef = useRef<HTMLDivElement | null>(null);
   const loadingUiRef = useRef<HTMLDivElement | null>(null);
-  const loadingCardRef = useRef<HTMLDivElement | null>(null);
+  const loadingBarRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<IntroRevealRenderer | null>(null);
   const revealProgressRef = useRef(0);
@@ -53,17 +56,36 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
     const handleResize = () => {
       if (!instance) return;
       instance.resize();
-      instance.draw(revealProgressRef.current, revealTimeRef.current);
+      const t = revealProgressRef.current;
+      const mouse = instance.getMouse();
+      const aspect = instance.getAspect();
+      instance.draw(t, revealTimeRef.current, mouse.x, mouse.y);
+
+      if (t > 0 && t < 1) {
+        const domState = computePictureFrameDomState(t, aspect, mouse.x, mouse.y);
+        if (loadingUiRef.current) {
+          loadingUiRef.current.style.clipPath = domState.clipPath;
+        }
+        const homeEl = document.getElementById('canvas-container');
+        if (homeEl) {
+          homeEl.style.transform =
+            domState.sceneTransform === 'none' ? '' : domState.sceneTransform;
+        }
+      }
     };
 
     const initRenderer = () => {
       void import('../scene/IntroRevealRenderer')
         .then(({ createIntroRevealRenderer }) => {
           if (disposed || !canvasRef.current) return;
-          instance = createIntroRevealRenderer(canvasRef.current);
+          instance = createIntroRevealRenderer(canvasRef.current, {
+            presetId: 1,
+            transparentBg: true,
+          });
           rendererRef.current = instance;
           instance.resize();
-          instance.draw(revealProgressRef.current, revealTimeRef.current);
+          const mouse = instance.getMouse();
+          instance.draw(revealProgressRef.current, revealTimeRef.current, mouse.x, mouse.y);
           window.addEventListener('resize', handleResize);
           setRendererReady(true);
         })
@@ -99,14 +121,14 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
     };
   }, [unmounted, shouldWarmReveal]);
 
-  // Run the custom WebGL2 Wax-Sealed Envelope & Polaroid Frame Rise reveal when loading completes
+  // Run the custom WebGL2 Wax-Sealed Envelope Slide-In & Polaroid Frame Rise reveal when loading completes
   useEffect(() => {
     if (!hidden || unmounted || hasStartedRevealRef.current) return;
     if (!rendererReady && !rendererFailed) return;
 
     const loadingEl = loadingRef.current;
     const loadingUi = loadingUiRef.current;
-    const loadingCard = loadingCardRef.current;
+    const loadingBar = loadingBarRef.current;
     if (!loadingEl || !loadingUi) return;
 
     hasStartedRevealRef.current = true;
@@ -120,72 +142,72 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
     let teardownTimer = 0;
     let rafId = 0;
 
-    const applyDomState = (t: number) => {
-      const aspect =
-        renderer?.getAspect() ??
-        Math.max(window.innerWidth, 1) / Math.max(window.innerHeight, 1);
-      const mouse = renderer?.getMouse() ?? { x: 0.5, y: 0.5 };
-      const domState = computePictureFrameDomState(t, aspect, mouse.x, mouse.y);
-
-      const uiStyle = loadingUi.style as CSSStyleDeclaration & { webkitClipPath?: string };
-      uiStyle.clipPath = domState.clipPath;
-      uiStyle.webkitClipPath = domState.clipPath;
-
-      if (homeEl) {
-        homeEl.style.transform = domState.sceneTransform === 'none' ? '' : domState.sceneTransform;
-      }
-    };
-
-    if (homeEl) {
-      homeEl.style.willChange = 'transform';
-      homeEl.style.transformOrigin = 'center center';
-    }
-
     if (renderer) {
-      // Short crisp beat after 100%, then the Wax-Sealed Envelope slides up, opens,
-      // lifts the Polaroid frame containing the 3D bedroom, and zooms to fullscreen
+      // Short crisp beat after 100%, then Wax-Sealed Envelope slides up & opens to reveal the rising Polaroid
       holdTimer = window.setTimeout(() => {
         if (cancelled) return;
 
+        // Keep #loading-ui (sunlit blush backdrop + <LoaderDoodles />) visible at opacity 1 behind
+        // the sliding envelope, while clipping out the emerging Polaroid photo window hole!
         setIsRevealing(true);
         loadingEl.style.background = 'transparent';
         loadingEl.style.pointerEvents = 'none';
+        loadingUi.style.willChange = 'clip-path';
 
-        // Crisp fade for the centered LOADING card as the envelope slides up over the blush backdrop
-        if (loadingCard) {
-          loadingCard.style.transition =
+        if (homeEl) {
+          homeEl.style.willChange = 'transform';
+          homeEl.style.transformOrigin = '50% 50%';
+        }
+
+        // Crisp exit for the centered LOADING text & progress bar only — doodles & blush paper stay visible
+        if (loadingBar) {
+          loadingBar.style.transition =
             'opacity 0.24s ease-out, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
-          loadingCard.style.opacity = '0';
-          loadingCard.style.transform = 'scale3d(0.95, 0.95, 1)';
+          loadingBar.style.opacity = '0';
+          loadingBar.style.transform = 'scale3d(0.95, 0.95, 1)';
         }
 
         let shaderTime = 0;
-        let revealElapsedMs = 0;
-        const REVEAL_MS = 2350;
-        const revealStart = performance.now();
-        let prevNow = revealStart;
+        const REVEAL_SEC = 2.35;
+        let prevNow = 0;
+        let lastClipPath = '';
+        let lastSceneTransform = '';
 
         revealProgressRef.current = 0;
         revealTimeRef.current = 0;
         renderer.resize();
-        applyDomState(0);
-        renderer.draw(0, 0);
+        const initialMouse = renderer.getMouse();
+        renderer.draw(0, 0, initialMouse.x, initialMouse.y);
 
         const frame = (now: number) => {
           if (cancelled) return;
-          const rawDeltaMs = Math.max(4, now - prevNow);
-          const dtMs = Math.min(55, rawDeltaMs);
+          if (prevNow === 0) {
+            prevNow = now;
+          }
+          const maxDt = renderer.isSoftwareGl ? 0.18 : 0.06;
+          const dtSec = Math.min(maxDt, Math.max(0.004, (now - prevNow) / 1000));
           prevNow = now;
-          const dtSec = dtMs / 1000;
           shaderTime += dtSec;
-          revealElapsedMs += dtMs;
 
-          const t = Math.min(1, Math.max(0, revealElapsedMs / REVEAL_MS));
+          const t = Math.min(1, Math.max(0, shaderTime / REVEAL_SEC));
+          const mouse = renderer.getMouse();
+          const aspect = renderer.getAspect();
 
           revealProgressRef.current = t;
           revealTimeRef.current = shaderTime;
-          applyDomState(t);
-          renderer.draw(t, shaderTime);
+
+          const domState = computePictureFrameDomState(t, aspect, mouse.x, mouse.y);
+          if (domState.clipPath !== lastClipPath) {
+            loadingUi.style.clipPath = domState.clipPath;
+            lastClipPath = domState.clipPath;
+          }
+          if (homeEl && domState.sceneTransform !== lastSceneTransform) {
+            homeEl.style.transform =
+              domState.sceneTransform === 'none' ? '' : domState.sceneTransform;
+            lastSceneTransform = domState.sceneTransform;
+          }
+
+          renderer.draw(t, shaderTime, mouse.x, mouse.y);
 
           if (t < 1) {
             if (renderer.isSoftwareGl) {
@@ -200,9 +222,8 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
           } else {
             completed = true;
             loadingEl.style.display = 'none';
-            const uiStyle = loadingUi.style as CSSStyleDeclaration & { webkitClipPath?: string };
-            uiStyle.clipPath = '';
-            uiStyle.webkitClipPath = '';
+            loadingUi.style.clipPath = '';
+            loadingUi.style.willChange = '';
             if (homeEl) {
               homeEl.style.transform = '';
               homeEl.style.transformOrigin = '';
@@ -225,7 +246,7 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
         };
 
         rafId = window.requestAnimationFrame(frame);
-      }, 180);
+      }, 160);
     } else {
       // Fallback only if WebGL 2 is genuinely unavailable
       loadingEl.style.pointerEvents = 'none';
@@ -255,9 +276,8 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
       if (!completed) {
         hasStartedRevealRef.current = false;
       }
-      const uiStyle = loadingUi.style as CSSStyleDeclaration & { webkitClipPath?: string };
-      uiStyle.clipPath = '';
-      uiStyle.webkitClipPath = '';
+      loadingUi.style.clipPath = '';
+      loadingUi.style.willChange = '';
       if (homeEl) {
         homeEl.style.transform = '';
         homeEl.style.transformOrigin = '';
@@ -283,17 +303,14 @@ export function LoaderOverlay({ progress, hidden, onRevealComplete }: LoaderOver
         id="loading-ui"
         ref={loadingUiRef}
         className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center overflow-hidden px-7"
-        style={{
-          background:
-            'radial-gradient(ellipse at 18% 15%, #ffeff1 0%, #f6d8e2 56%, #edd0dc 100%)',
-        }}
+        style={{ background: LOADING_BACKDROP_GRADIENT }}
       >
         {/* Randomly scattered full-screen studio & 3D-room sketchbook doodles */}
         <LoaderDoodles />
 
         {/* Centered clean LOADING + numeric progress + chamfered progress blade */}
         <div
-          ref={loadingCardRef}
+          ref={loadingBarRef}
           className="relative z-10 flex w-[min(460px,calc(100vw-56px))] flex-col items-center"
         >
           {/* Header row: LOADING title + crisp numeric progress */}

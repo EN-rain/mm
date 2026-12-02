@@ -1,0 +1,10 @@
+.aistudio
+.playwright-cli
+.data
+_ref_repos
+node_modules
+dist
+.env
+.env.local
+public/assets/aistudio
+

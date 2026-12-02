@@ -6,6 +6,7 @@ import { createGltfLoader } from './gltfLoaderFactory';
 
 export interface MedicalShelfRigController {
   group: THREE.Group;
+  transparentMeshes: THREE.Mesh[];
   waitReady: () => Promise<void>;
   dispose: () => void;
 }
@@ -254,6 +255,7 @@ export function createMedicalShelfRig(opts: MedicalShelfRigOptions): MedicalShel
   let disposed = false;
   const disposables: Array<{ dispose: () => void }> = [];
   const addedEntries: MeshNormalEntry[] = [];
+  const transparentMeshes: THREE.Mesh[] = [];
   const origMatMap = new Map<THREE.Mesh, THREE.Material>();
 
   const registerSolidMesh = (mesh: THREE.Mesh, doubleSided = false, litMatOverride?: THREE.Material) => {
@@ -354,7 +356,9 @@ export function createMedicalShelfRig(opts: MedicalShelfRigOptions): MedicalShel
             if (!Array.isArray(m.material) && mat) {
               origMatMap.set(m, mat);
             }
-            if (!(mat && mat.transparent && !mat.depthWrite)) {
+            if (mat && mat.transparent && !mat.depthWrite) {
+              transparentMeshes.push(m);
+            } else {
               registerSolidMesh(m, false);
             }
           }
@@ -466,6 +470,7 @@ export function createMedicalShelfRig(opts: MedicalShelfRigOptions): MedicalShel
 
   return {
     group,
+    transparentMeshes,
     waitReady() {
       return Promise.race([
         readyPromise,

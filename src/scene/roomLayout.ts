@@ -519,23 +519,23 @@ export function applyRoomLayout(roomRoot: THREE.Object3D): RoomLayoutResult {
 
     const railGeo = new THREE.BoxGeometry(spanW, 0.046, 0.014);
     remapTrimUv(railGeo, 0.02, 0.97, 0.483, 0.548);
-    const railMesh = new THREE.Mesh(railGeo, trimMat);
-    railMesh.name = 'north_wall_rail_patch';
-    railMesh.position.set(midX, 0.639, -2.398);
-    railMesh.castShadow = false;
-    railMesh.receiveShadow = true;
-    roomRoot.add(railMesh);
-    addedWallMeshes.push(railMesh);
+    railGeo.translate(midX, 0.639, -2.398);
 
     const baseGeo = new THREE.BoxGeometry(spanW, 0.108, 0.014);
     remapTrimUv(baseGeo, 0.02, 0.97, 0.267, 0.380);
-    const baseMesh = new THREE.Mesh(baseGeo, trimMat);
-    baseMesh.name = 'north_wall_baseboard_patch';
-    baseMesh.position.set(midX, 0.091, -2.398);
-    baseMesh.castShadow = false;
-    baseMesh.receiveShadow = true;
-    roomRoot.add(baseMesh);
-    addedWallMeshes.push(baseMesh);
+    baseGeo.translate(midX, 0.091, -2.398);
+
+    const mergedTrimGeo = mergeGeometries([railGeo, baseGeo], false);
+    railGeo.dispose();
+    baseGeo.dispose();
+    if (mergedTrimGeo) {
+      const trimMesh = new THREE.Mesh(mergedTrimGeo, trimMat);
+      trimMesh.name = 'north_wall_trim_patch_merged';
+      trimMesh.castShadow = false;
+      trimMesh.receiveShadow = true;
+      roomRoot.add(trimMesh);
+      addedWallMeshes.push(trimMesh);
+    }
   }
 
   // 11. SINGLE PC-SIDE WALL OUTLET (mesh_254) + 3-SOCKET FLOOR POWER STRIP ON RIGHT SIDE OF PC DESK + COLLISION-FREE CABLES

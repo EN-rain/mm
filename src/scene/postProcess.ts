@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import type { MeshNormalEntry } from '../types/scene';
+import { canReuseGeometryBuffers } from './postProcessMath';
 
 export interface PostProcessPipeline {
   colorRT: THREE.WebGLRenderTarget;
   normalRT: THREE.WebGLRenderTarget;
   postMat: THREE.ShaderMaterial;
   resize: (width: number, height: number) => void;
+  invalidateGeometryBuffers: () => void;
   render: (
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
@@ -13,6 +15,7 @@ export interface PostProcessPipeline {
     meshEntries: MeshNormalEntry[],
     dustMotes: THREE.Points,
     normalPassHidden?: ReadonlyArray<THREE.Object3D | null | undefined>,
+    isDynamicGeometry?: boolean,
   ) => void;
   warmUp: (
     renderer: THREE.WebGLRenderer,
@@ -513,10 +516,24 @@ export function createPostProcessPipeline(
   let curBloomH = bloomH;
   const hiddenPrevVis: boolean[] = [];
 
+  // Lossless stationary-camera cache for Pass 2 (normalRT) + Pass 2a/2b (half-res bilateral SSAO).
+  // Reused only when camera matrixWorld/fov/aspect and all solid depth-writing geometry are unchanged.
+  let geometryBuffersValid = false;
+  let cachedMeshEntriesCount = -1;
+  let cachedCameraFov = -1;
+  let cachedCameraAspect = -1;
+  const cachedCameraMatrix = new Float64Array(16);
+
+  const invalidateGeometryBuffers = () => {
+    geometryBuffersValid = false;
+    cachedMeshEntriesCount = -1;
+  };
+
   return {
     colorRT,
     normalRT,
     postMat,
+    invalidateGeometryBuffers,
     resize(width: number, height: number) {
       const w = Math.max(1, width);
       const h = Math.max(1, height);
@@ -537,6 +554,7 @@ export function createPostProcessPipeline(
       curBloomH = Math.max(1, Math.ceil(h / 4));
       bloomRT_A.setSize(curBloomW, curBloomH);
       bloomRT_B.setSize(curBloomW, curBloomH);
+      invalidateGeometryBuffers();
     },
     render(
       r: THREE.WebGLRenderer,
@@ -545,6 +563,7 @@ export function createPostProcessPipeline(
       meshEntries: MeshNormalEntry[],
       dustMotes: THREE.Points,
       normalPassHidden?: ReadonlyArray<THREE.Object3D | null | undefined>,
+      isDynamicGeometry = true,
     ) {
       // Pass 1: Color + baked soft shadows -> colorRT + depthTex
       r.setRenderTarget(colorRT);
@@ -552,8 +571,22 @@ export function createPostProcessPipeline(
       if (!r.autoClear) r.clear();
       r.render(scene, cam);
 
+      // Check whether Pass 2 (normalRT) and Pass 2a/2b (bilateral SSAO) are bit-for-bit reusable
+      const reuseGeometryPasses = canReuseGeometryBuffers({
+        buffersValid: geometryBuffersValid,
+        isDynamicGeometry,
+        meshEntriesCount: meshEntries.length,
+        cachedMeshEntriesCount,
+        cameraFov: cam.fov,
+        cachedCameraFov,
+        cameraAspect: cam.aspect,
+        cachedCameraAspect,
+        cameraMatrixElements: cam.matrixWorld.elements,
+        cachedMatrixElements: cachedCameraMatrix,
+      });
+
       // Pass 2: View-space normals -> normalRT (reuses exact world matrices computed in Pass 1)
-      if (meshEntries.length > 0) {
+      if (!reuseGeometryPasses && meshEntries.length > 0) {
         const prevBg = scene.background;
         const prevShadowAuto = r.shadowMap.autoUpdate;
         const prevSceneMatrixAuto = scene.matrixWorldAutoUpdate;
@@ -611,16 +644,29 @@ export function createPostProcessPipeline(
         }
       }
 
-      // All 6 fullscreen triangle passes overwrite 100% of every pixel (depthTest/depthWrite = false),
-      // so disabling autoClear skips 6 redundant full-target framebuffer clears every frame.
+      // All fullscreen triangle passes overwrite 100% of every pixel (depthTest/depthWrite = false),
+      // so disabling autoClear skips redundant full-target framebuffer clears every frame.
       const prevAutoClear = r.autoClear;
       r.autoClear = false;
       try {
         // Pass 2a / 2b: Half-res bilateral SSAO (extract -> depth-aware denoise)
-        r.setRenderTarget(aoRT_A);
-        r.render(aoScene, postCamera);
-        r.setRenderTarget(aoRT_B);
-        r.render(aoBlurScene, postCamera);
+        if (!reuseGeometryPasses) {
+          r.setRenderTarget(aoRT_A);
+          r.render(aoScene, postCamera);
+          r.setRenderTarget(aoRT_B);
+          r.render(aoBlurScene, postCamera);
+
+          if (meshEntries.length > 0) {
+            const els = cam.matrixWorld.elements;
+            for (let i = 0; i < 16; i++) {
+              cachedCameraMatrix[i] = els[i];
+            }
+            cachedCameraFov = cam.fov;
+            cachedCameraAspect = cam.aspect;
+            cachedMeshEntriesCount = meshEntries.length;
+            geometryBuffersValid = true;
+          }
+        }
 
         // Pass 2c / 2d / 2e: Quarter-res separable Gaussian bloom
         if (postMat.uniforms.uBloomStrength.value > 0.001) {
@@ -796,6 +842,8 @@ export function createPostProcessPipeline(
           r.setRenderTarget(prevTarget);
         }
       }
+      // Warm-up disables frustum culling during offscreen compilation, so force the real first frame to refresh geometry buffers
+      invalidateGeometryBuffers();
     },
     dispose() {
       colorRT.dispose();

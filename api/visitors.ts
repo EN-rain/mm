@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { createVisitorStore } from './_visitorStore.ts';
+import { createVisitorStore } from './_visitorStore.js';
 
 const visitorStore = createVisitorStore({
   fallbackFilePath: path.join(os.tmpdir(), 'portfolio-visitors.json'),

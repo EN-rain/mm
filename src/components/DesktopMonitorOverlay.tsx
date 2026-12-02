@@ -889,16 +889,22 @@ export const DesktopMonitorOverlay = memo(function DesktopMonitorOverlay({
           >
             {pcPowerState === 'booting' && (
               <div className="relative -mt-4 flex flex-col items-center">
-                {/* Clean 4-pane system emblem */}
-                <div className="grid grid-cols-2 gap-[3px]">
-                  <span className="h-[15px] w-[15px] rounded-[1.5px] bg-[#38bdf8]" />
-                  <span className="h-[15px] w-[15px] rounded-[1.5px] bg-[#38bdf8]" />
-                  <span className="h-[15px] w-[15px] rounded-[1.5px] bg-[#38bdf8]" />
-                  <span className="h-[15px] w-[15px] rounded-[1.5px] bg-[#38bdf8]" />
-                </div>
+                {/* Clean 4-quadrant diamond emblem with centered cross cutout */}
+                <svg
+                  width="44"
+                  height="44"
+                  viewBox="0 0 44 44"
+                  aria-hidden="true"
+                  className="block shrink-0"
+                >
+                  <polygon points="20.15,20.15 2.85,20.15 20.15,2.85" fill="#38bdf8" />
+                  <polygon points="23.85,20.15 23.85,2.85 41.15,20.15" fill="#38bdf8" />
+                  <polygon points="20.15,23.85 20.15,41.15 2.85,23.85" fill="#38bdf8" />
+                  <polygon points="23.85,23.85 41.15,23.85 23.85,41.15" fill="#38bdf8" />
+                </svg>
 
                 {/* Windows/Linux-style orbiting dots loader */}
-                <div className="relative mt-[32px] h-[34px] w-[34px]">
+                <div className="relative mt-[26px] h-[34px] w-[34px]">
                   {[0, 1, 2, 3, 4].map((idx) => (
                     <span
                       key={idx}
