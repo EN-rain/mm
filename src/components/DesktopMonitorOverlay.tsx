@@ -23,6 +23,7 @@ import {
 import { retryDynamicImport } from '../utils/chunkRecovery';
 import { DESKTOP_APPS, type DesktopAppId, type DesktopAppMeta } from './desktop/types';
 import { AppHomeView } from './desktop/AppHomeView';
+import { DesktopGithubWidget } from './desktop/DesktopGithubWidget';
 import { DesktopMusicWidget } from './desktop/DesktopMusicWidget';
 import {
   createInitialAppViews,
@@ -402,7 +403,7 @@ export const DesktopMonitorOverlay = memo(function DesktopMonitorOverlay({
         {/* 2. Draggable Desktop Shortcut Icons (with reliable setPointerCapture drag-hold) */}
         <div
           data-testid="desktop-backdrop"
-          className="absolute inset-x-0 top-0"
+          className="absolute inset-x-0 top-0 overflow-clip"
           style={{ height: `${DESKTOP_WORKAREA_H}px` }}
           onPointerDown={(e) => {
             if (e.target === e.currentTarget) {
@@ -530,8 +531,13 @@ export const DesktopMonitorOverlay = memo(function DesktopMonitorOverlay({
             );
           })}
 
-          {/* Bottom-right 3D Speaker Music Player Widget */}
-          {!isMobile && <DesktopMusicWidget />}
+          {/* Top-right 3D Speaker Music Player Widget & Bottom-right GitHub Contributions Widget */}
+          {!isMobile && (
+            <>
+              <DesktopMusicWidget />
+              <DesktopGithubWidget />
+            </>
+          )}
         </div>
 
         {/* 3. Draggable & Animated Application Window (with pointer capture on titlebar + drag shield over iframe/canvas) */}

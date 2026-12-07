@@ -23,6 +23,20 @@ export const DEFAULT_ICON_POSITIONS: Record<DesktopAppId, DesktopIconPos> = {
 export const DEFAULT_WIN_POS = { x: 84, y: 16 };
 export const DEFAULT_WIN_SIZE = { w: 916, h: 544 };
 
+export const MUSIC_WIDGET_RECT = {
+  x: MONITOR_VIRTUAL_W - 248 - 24,
+  y: 20,
+  w: 248,
+  h: 184,
+} as const;
+
+export const GITHUB_WIDGET_RECT = {
+  x: 24,
+  y: DESKTOP_WORKAREA_H - 148 - 18,
+  w: 474,
+  h: 148,
+} as const;
+
 export function createInitialDesktopSyncedState(): DesktopSyncedState {
   return {
     activeAppId: null,

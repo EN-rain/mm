@@ -17,10 +17,7 @@ import {
   parseProjectIdFromPath,
 } from './seo/routes';
 
-const loadBedroomCanvas = () => retryDynamicImport(() => import('./components/BedroomCanvas'));
-const BedroomCanvas = lazy(() =>
-  loadBedroomCanvas().then((m) => ({ default: m.BedroomCanvas })),
-);
+import { BedroomCanvas } from './components/BedroomCanvas';
 const loadDesktopMonitorOverlay = () =>
   retryDynamicImport(() => import('./components/DesktopMonitorOverlay'));
 const loadMobileProjectPage = () =>
@@ -640,7 +637,7 @@ export function App() {
   );
 
   return (
-    <main className="relative h-full w-full overflow-hidden bg-[#f6d8e2]">
+    <main className="relative h-full w-full overflow-clip bg-[#f6d8e2]">
       <header className="sr-only">
         <h1>Edrian C. Nieves — Interactive 3D WebGL &amp; Three.js Developer Portfolio</h1>
         <p>

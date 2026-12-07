@@ -11,6 +11,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { BGM_PLAYLIST, bedroomAudio } from '../../scene/bedroomAudio';
+import { MUSIC_WIDGET_RECT } from '../../scene/desktopLayout';
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0) return '0:00';
@@ -39,11 +40,13 @@ export function DesktopMusicWidget() {
     <aside
       aria-label="Desktop music player"
       style={{
-        right: '24px',
-        bottom: '18px',
-        width: '248px',
-        height: '184px',
+        left: `${MUSIC_WIDGET_RECT.x}px`,
+        top: `${MUSIC_WIDGET_RECT.y}px`,
+        width: `${MUSIC_WIDGET_RECT.w}px`,
+        height: `${MUSIC_WIDGET_RECT.h}px`,
+        touchAction: 'none',
       }}
+      onDragStart={(e) => e.preventDefault()}
       onPointerDown={(e) => e.stopPropagation()}
       onPointerUp={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
@@ -52,14 +55,8 @@ export function DesktopMusicWidget() {
     >
       {/* Track header */}
       <div className="flex items-center gap-3">
-        {/* Compact spinning vinyl emblem */}
-        <div
-          className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/15 bg-[#0e1118] shadow-inner"
-          style={{
-            animation: 'loaderDoodleSpin 11s linear infinite',
-            animationPlayState: snap.isPlaying ? 'running' : 'paused',
-          }}
-        >
+        {/* Compact vinyl emblem */}
+        <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/15 bg-[#0e1118] shadow-inner">
           <span
             aria-hidden="true"
             className="absolute inset-[5px] rounded-full border border-white/10"
@@ -144,11 +141,12 @@ export function DesktopMusicWidget() {
         <div className="flex items-center gap-0.5">
           <button
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => bedroomAudio.toggleShuffle()}
             aria-pressed={snap.isShuffled}
             aria-label={snap.isShuffled ? 'Shuffle on' : 'Shuffle off'}
             title={snap.isShuffled ? 'Shuffle on' : 'Shuffle off'}
-            className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition ${
+            className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors focus:outline-none ${
               snap.isShuffled
                 ? 'bg-white/12 text-[#e29ab5]'
                 : 'text-zinc-400 hover:bg-white/10 hover:text-white'
@@ -158,19 +156,21 @@ export function DesktopMusicWidget() {
           </button>
           <button
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => bedroomAudio.prevTrack()}
             aria-label="Previous track"
             title="Previous track"
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition hover:bg-white/10 hover:text-white"
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/10 hover:text-white focus:outline-none"
           >
             <SkipBack className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => bedroomAudio.togglePlayPause()}
             aria-label={snap.isPlaying ? 'Pause music' : 'Play music'}
             title={snap.isPlaying ? 'Pause' : 'Play'}
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-zinc-100 text-[#11141a] transition hover:bg-white active:scale-95"
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-zinc-100 text-[#11141a] transition-colors hover:bg-white focus:outline-none"
           >
             {snap.isPlaying ? (
               <Pause className="h-3.5 w-3.5 fill-current" />
@@ -180,10 +180,11 @@ export function DesktopMusicWidget() {
           </button>
           <button
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => bedroomAudio.nextTrack()}
             aria-label="Next track"
             title="Next track"
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition hover:bg-white/10 hover:text-white"
+            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-zinc-300 transition-colors hover:bg-white/10 hover:text-white focus:outline-none"
           >
             <SkipForward className="h-3.5 w-3.5" />
           </button>
@@ -192,10 +193,11 @@ export function DesktopMusicWidget() {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => bedroomAudio.setMuted(!snap.isMuted)}
             aria-label={snap.isMuted ? 'Unmute speaker' : 'Mute speaker'}
             title={snap.isMuted ? 'Unmute' : 'Mute'}
-            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-zinc-400 transition hover:bg-white/10 hover:text-zinc-100"
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-zinc-400 transition-colors hover:bg-white/10 hover:text-zinc-100 focus:outline-none"
           >
             {snap.isMuted || snap.volume <= 0.01 ? (
               <VolumeX className="h-3.5 w-3.5" />
@@ -231,11 +233,12 @@ export function DesktopMusicWidget() {
         </div>
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => setShowQueue((prev) => !prev)}
           aria-expanded={showQueue}
           aria-label="Toggle track list"
           title="Tracks"
-          className={`flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+          className={`flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors focus:outline-none ${
             showQueue
               ? 'bg-white/12 text-zinc-100'
               : 'text-zinc-400 hover:bg-white/8 hover:text-zinc-200'
@@ -246,12 +249,12 @@ export function DesktopMusicWidget() {
         </button>
       </div>
 
-      {/* Compact inline playlist drawer opening cleanly upward when toggled */}
+      {/* Compact inline playlist drawer opening cleanly downward when toggled */}
       {showQueue && (
         <div
           role="listbox"
           aria-label="Piano playlist"
-          className="desktop-scrollbar absolute bottom-[calc(100%+8px)] left-0 max-h-[208px] w-full overflow-y-auto rounded-xl border border-white/12 bg-[#141821]/[0.98] p-1.5 shadow-[0_16px_36px_rgba(0,0,0,0.6)]"
+          className="desktop-scrollbar absolute top-[calc(100%+8px)] left-0 z-30 max-h-[208px] w-full overflow-y-auto rounded-xl border border-white/12 bg-[#141821]/[0.98] p-1.5 shadow-[0_16px_36px_rgba(0,0,0,0.6)]"
         >
           {BGM_PLAYLIST.map((item, idx) => {
             const isCurrent = idx === snap.trackIndex;
@@ -261,11 +264,12 @@ export function DesktopMusicWidget() {
                 type="button"
                 role="option"
                 aria-selected={isCurrent}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   bedroomAudio.selectTrack(idx, true);
                   setShowQueue(false);
                 }}
-                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors focus:outline-none ${
                   isCurrent
                     ? 'bg-white/12 text-white'
                     : 'text-zinc-300 hover:bg-white/8 hover:text-white'

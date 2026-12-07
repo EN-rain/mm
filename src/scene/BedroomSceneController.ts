@@ -2723,7 +2723,11 @@ export class BedroomSceneController implements BedroomSceneHandle {
   private syncMonitorViewportRect() {
     if (this.camMode !== 'works' && this.lastMonitorRect === null) return;
     const baseFov = getBaseCameraFov(this.viewportW, this.viewportH);
-    const fovSettled = Math.abs(this.camera.fov - baseFov) < 0.08;
+    if (!this.isPhoneBlockingMonitor() && Math.abs(this.camera.fov - baseFov) < 0.01 && this.camera.fov !== baseFov) {
+      this.camera.fov = baseFov;
+      this.camera.updateProjectionMatrix();
+    }
+    const fovSettled = Math.abs(this.camera.fov - baseFov) < 0.005;
     const shouldShow =
       this.camMode === 'works' &&
       !this.camFly &&

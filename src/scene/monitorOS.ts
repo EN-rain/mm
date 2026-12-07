@@ -7,6 +7,11 @@ import type {
   MonitorViewportRect,
 } from '../types/scene';
 import { DESKTOP_APPS, type DesktopAppId } from '../components/desktop/types';
+import {
+  getGithubContributionsSnapshot,
+  GITHUB_LEVEL_COLORS,
+  subscribeGithubContributions,
+} from '../components/desktop/githubContributionsData';
 import { bedroomAudio } from './bedroomAudio';
 import {
   createInitialDesktopSyncedState,
@@ -14,10 +19,12 @@ import {
   DESKTOP_WALLPAPER_URL,
   DESKTOP_WORKAREA_H,
   formatDesktopClock,
+  GITHUB_WIDGET_RECT,
   MONITOR_BOOT_DURATION_MS,
   MONITOR_TASKBAR_H,
   MONITOR_VIRTUAL_H,
   MONITOR_VIRTUAL_W,
+  MUSIC_WIDGET_RECT,
   DEFAULT_WIN_SIZE,
 } from './desktopLayout';
 
@@ -639,14 +646,153 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       dctx.fillText(app.shortLabel, labelX, labelY);
     }
 
+    // 3. Bottom-left GitHub Contributions Widget cached into base layer
+    drawGithubWidget(dctx);
+
     dctx.restore();
     desktopBaseDirty = false;
   }
 
-  const MUSIC_WIDGET_W = 248;
-  const MUSIC_WIDGET_H = 184;
-  const MUSIC_WIDGET_X = MONITOR_VIRTUAL_W - MUSIC_WIDGET_W - 24;
-  const MUSIC_WIDGET_Y = DESKTOP_WORKAREA_H - MUSIC_WIDGET_H - 18;
+  const MUSIC_WIDGET_W = MUSIC_WIDGET_RECT.w;
+  const MUSIC_WIDGET_H = MUSIC_WIDGET_RECT.h;
+  const MUSIC_WIDGET_X = MUSIC_WIDGET_RECT.x;
+  const MUSIC_WIDGET_Y = MUSIC_WIDGET_RECT.y;
+
+  const GITHUB_WIDGET_W = GITHUB_WIDGET_RECT.w;
+  const GITHUB_WIDGET_H = GITHUB_WIDGET_RECT.h;
+  const GITHUB_WIDGET_X = GITHUB_WIDGET_RECT.x;
+  const GITHUB_WIDGET_Y = GITHUB_WIDGET_RECT.y;
+
+  function drawGithubWidget(targetCtx: CanvasRenderingContext2D) {
+    const ghSnap = getGithubContributionsSnapshot();
+    const ww = GITHUB_WIDGET_W;
+    const wh = GITHUB_WIDGET_H;
+    const wx = GITHUB_WIDGET_X;
+    const wy = GITHUB_WIDGET_Y;
+    // Match HTML border (1px) + px-3.5 (14px) = 15px horizontal inset, border (1px) + py-2.5 (10px) = 11px top inset
+    const padX = wx + 15;
+    const innerW = ww - 30;
+    const gridOriginX = padX + 24;
+
+    targetCtx.save();
+    roundRectPath(targetCtx, wx, wy, ww, wh, 12);
+    targetCtx.fillStyle = 'rgba(20, 24, 33, 0.95)';
+    targetCtx.fill();
+    targetCtx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+    targetCtx.lineWidth = 1;
+    targetCtx.stroke();
+
+    // Header (y: wy+11 .. wy+31, center wy+21): GitHub mark + @EN-rain · {totalLastYear} contributions + Profile button
+    const gcx = padX + 8;
+    const gcy = wy + 21;
+    targetCtx.beginPath();
+    targetCtx.arc(gcx, gcy, 7.2, 0, Math.PI * 2);
+    targetCtx.fillStyle = '#f4f4f5';
+    targetCtx.fill();
+    targetCtx.fillStyle = '#141821';
+    targetCtx.fillRect(gcx - 2.2, gcy + 2.5, 4.4, 4.8);
+
+    const handleText = `@${ghSnap.username}`;
+    targetCtx.fillStyle = '#f4f4f5';
+    targetCtx.font = `600 11.5px ${DESKTOP_FONT_STACK}`;
+    targetCtx.textAlign = 'left';
+    targetCtx.textBaseline = 'middle';
+    targetCtx.fillText(handleText, padX + 24, gcy);
+    const handleW = targetCtx.measureText(handleText).width;
+
+    const dotX = padX + 24 + handleW + 8;
+    targetCtx.fillStyle = '#71717a';
+    targetCtx.font = `500 10px ${DESKTOP_FONT_STACK}`;
+    targetCtx.fillText('·', dotX, gcy);
+
+    targetCtx.fillStyle = '#a1a1aa';
+    targetCtx.font = `500 10.5px ${DESKTOP_FONT_STACK}`;
+    targetCtx.fillText(
+      `${ghSnap.totalLastYear} contributions in ${ghSnap.year} (Jan – Dec)`,
+      dotX + 11,
+      gcy,
+    );
+
+    const btnW = 54;
+    const btnH = 20;
+    const btnX = padX + innerW - btnW;
+    const btnY = wy + 11;
+    roundRectPath(targetCtx, btnX, btnY, btnW, btnH, 6);
+    targetCtx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+    targetCtx.fill();
+    targetCtx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+    targetCtx.stroke();
+    targetCtx.fillStyle = '#e4e4e7';
+    targetCtx.font = `500 9.5px ${DESKTOP_FONT_STACK}`;
+    targetCtx.textAlign = 'center';
+    targetCtx.textBaseline = 'middle';
+    targetCtx.fillText('Profile', btnX + btnW * 0.5, btnY + btnH * 0.5);
+
+    // All 12 Month ticks (Jan .. Dec) across 53 week columns (8px pitch: 6px cell + 2px gap)
+    const tickY = wy + 39;
+    targetCtx.fillStyle = '#a1a1aa';
+    targetCtx.font = `500 9px ${DESKTOP_FONT_STACK}`;
+    targetCtx.textAlign = 'left';
+    targetCtx.textBaseline = 'top';
+    for (const tick of ghSnap.monthTicks) {
+      targetCtx.fillText(tick.label, gridOriginX + tick.weekIndex * 8, tickY);
+    }
+
+    // Day-of-week labels (Mon / Wed / Fri) + 53 weeks x 7 days (Jan to Dec) heatmap grid (6x6 cells, 2px gap)
+    const gridTop = wy + 55;
+    targetCtx.fillStyle = '#a1a1aa';
+    targetCtx.font = `500 8.5px ${DESKTOP_FONT_STACK}`;
+    targetCtx.fillText('Mon', padX, gridTop + 8);
+    targetCtx.fillText('Wed', padX, gridTop + 24);
+    targetCtx.fillText('Fri', padX, gridTop + 40);
+
+    for (let w = 0; w < ghSnap.weeks.length; w++) {
+      const col = ghSnap.weeks[w];
+      const cellX = gridOriginX + w * 8;
+      for (let d = 0; d < col.length; d++) {
+        const cell = col[d];
+        const cellY = gridTop + d * 8;
+        roundRectPath(targetCtx, cellX, cellY, 6, 6, 1.5);
+        targetCtx.fillStyle = cell.inYear
+          ? GITHUB_LEVEL_COLORS[cell.level]
+          : 'rgba(255, 255, 255, 0.025)';
+        targetCtx.fill();
+      }
+    }
+
+    // Footer hairline + Jan-Dec active days / streak + Less..More legend
+    const footLineY = wy + 117;
+    targetCtx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+    targetCtx.fillRect(padX, footLineY, innerW, 1);
+
+    const footTextY = wy + 125;
+    targetCtx.fillStyle = '#d4d4d8';
+    targetCtx.font = `500 9.5px ${DESKTOP_FONT_STACK}`;
+    targetCtx.textAlign = 'left';
+    targetCtx.textBaseline = 'top';
+    targetCtx.fillText(
+      `Jan – Dec ${ghSnap.year} · ${ghSnap.activeDaysCount} active days · ${ghSnap.currentStreak}d streak`,
+      padX,
+      footTextY,
+    );
+
+    const rightEdge = padX + innerW;
+    targetCtx.fillStyle = '#a1a1aa';
+    targetCtx.font = `500 9px ${DESKTOP_FONT_STACK}`;
+    targetCtx.textAlign = 'right';
+    targetCtx.fillText('More', rightEdge, footTextY + 0.5);
+
+    const sqStart = rightEdge - 26 - 5 * 8.5;
+    for (let lvl = 0; lvl < GITHUB_LEVEL_COLORS.length; lvl++) {
+      roundRectPath(targetCtx, sqStart + lvl * 8.5, footTextY + 1.5, 6, 6, 1.5);
+      targetCtx.fillStyle = GITHUB_LEVEL_COLORS[lvl];
+      targetCtx.fill();
+    }
+    targetCtx.fillStyle = '#a1a1aa';
+    targetCtx.fillText('Less', sqStart - 4, footTextY + 0.5);
+    targetCtx.textAlign = 'left';
+    targetCtx.restore();
+  }
 
   function drawMusicWidget(targetCtx: CanvasRenderingContext2D) {
     const snap = bedroomAudio.getMusicSnapshot();
@@ -662,8 +808,9 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     const wh = MUSIC_WIDGET_H;
     const wx = MUSIC_WIDGET_X;
     const wy = MUSIC_WIDGET_Y;
-    const padX = wx + 14;
-    const innerW = ww - 28;
+    // Match HTML border (1px) + px-3.5 (14px) = 15px horizontal inset
+    const padX = wx + 15;
+    const innerW = ww - 30;
 
     targetCtx.save();
     roundRectPath(targetCtx, wx, wy, ww, wh, 12);
@@ -1148,6 +1295,13 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       }
     }
   });
+  const unsubscribeGithub = subscribeGithubContributions(() => {
+    desktopBaseDirty = true;
+    desktopDynamicDirty = true;
+    if (powerState !== 'off') {
+      drawMonitorOS();
+    }
+  });
 
   drawMonitorOS(true);
 
@@ -1217,7 +1371,7 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
           powerState = 'on';
           monitorLight.intensity = FULL_MONITOR_LIGHT;
           desktopDynamicDirty = true;
-          const redrew = drawMonitorOS();
+          const redrew = drawMonitorOS(true);
           onPowerChange?.('on', bootStartedAtMs);
           return redrew;
         } else if (!overlayOccluded) {
@@ -1453,6 +1607,7 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
         iconRedrawRafId = 0;
       }
       unsubscribeMusic();
+      unsubscribeGithub();
       if (wallpaperImg !== cachedWallpaper) {
         wallpaperImg.onload = null;
       }

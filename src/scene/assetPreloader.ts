@@ -45,7 +45,7 @@ export const CORE_PRELOAD_ASSETS: readonly PreloadAssetSpec[] = [
   { url: '/assets/models/first_aid_kit_hard.glb', kind: 'glb', estimatedBytes: 11_160, label: 'Shelf props' },
   { url: '/assets/models/medicine_bottle.glb', kind: 'glb', estimatedBytes: 10_640, label: 'Shelf props' },
   { url: '/assets/models/pill_bottle.glb', kind: 'glb', estimatedBytes: 10_632, label: 'Shelf props' },
-  { url: '/assets/speaker.glb', kind: 'glb', estimatedBytes: 9_684, label: 'Desk speaker' },
+  { url: '/assets/speaker.glb', kind: 'glb', estimatedBytes: 29_080, label: 'Desk speaker' },
   { url: '/assets/aircon.glb', kind: 'glb', estimatedBytes: 8_668, label: 'Wall air conditioner' },
   { url: '/assets/models/bandages.glb', kind: 'glb', estimatedBytes: 6_832, label: 'Shelf props' },
 ];
@@ -149,6 +149,10 @@ async function fetchAssetWithStreamingProgress(
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} loading ${spec.url}`);
   }
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    throw new Error(`Unexpected HTML response loading ${spec.url}`);
+  }
 
   const hasContentEncoding = Boolean(res.headers.get('content-encoding'));
   const headerLen = Number.parseInt(res.headers.get('content-length') ?? '', 10);
@@ -184,6 +188,16 @@ async function fetchAssetWithStreamingProgress(
   }
 
   if (spec.kind === 'glb') {
+    // Verify binary glTF 2.0 magic header ("glTF" = 0x67, 0x6c, 0x54, 0x46) so SPA HTML fallbacks never poison THREE.Cache
+    if (
+      bytes.byteLength < 12 ||
+      bytes[0] !== 0x67 ||
+      bytes[1] !== 0x6c ||
+      bytes[2] !== 0x54 ||
+      bytes[3] !== 0x46
+    ) {
+      throw new Error(`Invalid binary GLB header for ${spec.url}`);
+    }
     const arrayBuffer =
       bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
         ? (bytes.buffer as ArrayBuffer)

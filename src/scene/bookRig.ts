@@ -1223,14 +1223,14 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
         title: 'My Internship',
         subtitle: 'BILT Information Technology Solutions  ·  Dec 2025 – Mar 2026',
         paragraphs: [
-          "I spent my internship as a Full-Stack Developer Intern at BILT Information Technology Solutions in Villa, Iloilo, experiencing what it's like to build software outside the classroom.",
+          "I spent my internship as a Developer Intern at BILT Information Technology Solutions in Villa, Iloilo, experiencing what it's like to build software outside the classroom.",
           'I helped the team put together internal dashboards, turned Figma designs into responsive websites for clients, and learned how real projects are tested and maintained.',
         ],
         entries: [
           {
             label: 'Company',
             value: 'BILT IT Solutions',
-            note: 'Full-Stack Developer Intern in Villa, Iloilo from December 2025 to March 2026.',
+            note: 'Developer Intern in Villa, Iloilo from December 2025 to March 2026.',
           },
           {
             label: 'What I Learned',
@@ -1387,14 +1387,14 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
         title: 'My Internship',
         subtitle: 'BILT Information Technology Solutions  ·  Dec 2025 – Mar 2026',
         paragraphs: [
-          "I spent my internship as a Full-Stack Developer Intern at BILT Information Technology Solutions in Villa, Iloilo, experiencing what it's like to build software outside the classroom.",
+          "I spent my internship as a Developer Intern at BILT Information Technology Solutions in Villa, Iloilo, experiencing what it's like to build software outside the classroom.",
           'I helped the team put together internal dashboards, turned Figma designs into responsive websites for clients, and learned how real projects are tested and maintained.',
         ],
         entries: [
           {
             label: 'Company',
             value: 'BILT IT Solutions',
-            note: 'Full-Stack Developer Intern in Villa, Iloilo from December 2025 to March 2026.',
+            note: 'Developer Intern in Villa, Iloilo from December 2025 to March 2026.',
           },
           {
             label: 'What I Learned',
