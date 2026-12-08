@@ -50,6 +50,7 @@ export interface PlanarMirrorsController {
     forceDynamic?: boolean,
     onBeforeRender?: () => void,
     onAfterRender?: () => void,
+    isCameraFlying?: boolean,
   ) => void;
   warmUp: (
     renderer: THREE.WebGLRenderer,
@@ -158,14 +159,10 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
   } = opts;
   const planarMirrors: PlanarMirrorEntry[] = [];
 
-  // Vanity mirror occupies a modest screen footprint; 768px with MSAA stays 2x-4x supersampled with zero visual softening
-  const maxDim = isSoftwareGl ? 512 : 768;
-  const supportsHalfFloat =
-    !isSoftwareGl &&
-    renderer.capabilities.isWebGL2 &&
-    (renderer.extensions.has('EXT_color_buffer_half_float') ||
-      renderer.extensions.has('EXT_color_buffer_float'));
-  const mirrorSamples = querySupportedSamples(renderer, supportsHalfFloat, isSoftwareGl);
+  // Vanity mirror occupies a ~35x50px screen footprint; 384px stays >7x supersampled without MSAA resolve overhead
+  const maxDim = isSoftwareGl ? 256 : 384;
+  const supportsHalfFloat = false;
+  const mirrorSamples = querySupportedSamples(renderer, supportsHalfFloat, true);
   const initialSize = computeMirrorDimensions(rtWidth, rtHeight, maxDim);
 
   function createPlanarMirror(cfg: PlanarMirrorConfig) {
@@ -389,6 +386,7 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
       forceDynamic = false,
       onBeforeRender?: () => void,
       onAfterRender?: () => void,
+      isCameraFlying = false,
     ) {
       if (planarMirrors.length === 0) return;
       camera.updateMatrixWorld();
@@ -401,7 +399,10 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
       ) {
         return;
       }
-      const matEps = isSoftwareGl ? 3e-4 : 2.5e-4;
+      if (!forceDynamic && mirrorCacheValid && isCameraFlying) {
+        return;
+      }
+      const matEps = 0.024;
       if (
         !forceDynamic &&
         mirrorCacheValid &&

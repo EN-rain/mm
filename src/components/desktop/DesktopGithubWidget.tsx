@@ -94,15 +94,17 @@ export function DesktopGithubWidget() {
         ))}
       </div>
 
-      {/* Day-of-week labels (Mon / Wed / Fri) + 53 weeks x 7 days (Jan to Dec) heatmap grid */}
+      {/* All 7 day-of-week labels (Sun .. Sat) + 53 weeks x 7 days (Jan to Dec) heatmap grid */}
       <div className="mt-1 flex items-start">
         <div
           aria-hidden="true"
-          className="relative h-[54px] w-[24px] shrink-0 text-[8.5px] leading-none font-medium text-zinc-400"
+          className="flex h-[54px] w-[24px] shrink-0 flex-col gap-[2px] text-[6.5px] leading-none font-medium text-zinc-400"
         >
-          <span className="absolute top-[8px] left-0">Mon</span>
-          <span className="absolute top-[24px] left-0">Wed</span>
-          <span className="absolute top-[40px] left-0">Fri</span>
+          {(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const).map((day) => (
+            <span key={day} className="flex h-[6px] items-center">
+              {day}
+            </span>
+          ))}
         </div>
 
         <div

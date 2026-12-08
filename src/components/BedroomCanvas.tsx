@@ -303,7 +303,7 @@ export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasPr
           } else {
             runPrefetch();
           }
-        }, 650);
+        }, 1750);
       };
 
       window.addEventListener('pointerdown', onFirstInteraction, { passive: true, once: true });
@@ -363,6 +363,14 @@ export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasPr
       controllerRef.current?.setOccluded(Boolean(props.occluded));
     }, [props.occluded]);
 
+    // Trigger progressive texture swap (low-resolution mipmaps -> full-resolution textures)
+    // as soon as the initial load finishes and the intro reveal is complete.
+    useEffect(() => {
+      if (!isLoading && isRevealed) {
+        controllerRef.current?.notifyRevealComplete();
+      }
+    }, [isLoading, isRevealed]);
+
     useImperativeHandle(
       ref,
       () => ({
@@ -397,6 +405,7 @@ export const BedroomCanvas = memo(forwardRef<BedroomSceneHandle, BedroomCanvasPr
         <div
           ref={containerRef}
           id="canvas-container"
+          data-texture-tier={!isLoading && isRevealed ? 'high-res' : 'low-res-mip'}
           className="fixed inset-0 h-full w-full"
         />
         {webglError && (

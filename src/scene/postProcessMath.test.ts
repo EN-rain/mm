@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import {
   applyFoldedAoRotRad,
   canReuseGeometryBuffers,
+  computeClipReprojectionDelta,
+  computeNavigationMotionBlurStrength,
   evaluateAoTapBranchless,
   isSkyPackedDepthHi,
   packAoDepthHi,
+  planStationaryBackdropPass,
+  reprojectClipVelocityUv,
   selectDeferredPrefetchEntries,
   smoothstep,
 } from './postProcessMath';
@@ -139,4 +143,101 @@ describe('postProcessMath lossless shader & prefetch equivalences', () => {
       );
     }
   });
+
+  it('planStationaryBackdropPass transitions cleanly across moving, capture, reuse, and invalidation', () => {
+    const base = {
+      supportsBlit: true,
+      reuseGeometryPasses: true,
+      isDynamicGeometry: false,
+      staticBackdropValid: false,
+      hasAmbientOverlays: true,
+    };
+
+    // First settled frame captures static backdrop
+    assert.equal(planStationaryBackdropPass(base), 'capture');
+
+    // Subsequent settled frames reuse blitted backdrop + draw only ambient overlays
+    assert.equal(planStationaryBackdropPass({ ...base, staticBackdropValid: true }), 'reuse');
+
+    // Moving camera, dynamic geometry, missing blit support, or no overlays bypass cleanly
+    assert.equal(planStationaryBackdropPass({ ...base, reuseGeometryPasses: false, staticBackdropValid: true }), 'bypass');
+    assert.equal(planStationaryBackdropPass({ ...base, isDynamicGeometry: true, staticBackdropValid: true }), 'bypass');
+    assert.equal(planStationaryBackdropPass({ ...base, supportsBlit: false, staticBackdropValid: true }), 'bypass');
+    assert.equal(planStationaryBackdropPass({ ...base, hasAmbientOverlays: false, staticBackdropValid: true }), 'bypass');
+  });
+
+  it('navigation motion blur strength stays 0 when stationary or disabled and normalizes shutter time across frame rates', () => {
+    const identity = [
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 1,
+    ];
+    assert.equal(computeClipReprojectionDelta(identity), 0);
+    assert.equal(
+      computeNavigationMotionBlurStrength({
+        enabledScale: 1.0,
+        dtSec: 0.01667,
+        clipDelta: 0,
+      }),
+      0,
+    );
+    assert.equal(
+      computeNavigationMotionBlurStrength({
+        enabledScale: 0,
+        dtSec: 0.01667,
+        clipDelta: 0.05,
+      }),
+      0,
+    );
+
+    // At 60fps (16.67ms) vs 120fps (8.33ms), 120fps has half the per-frame displacement
+    // so computeNavigationMotionBlurStrength doubles the multiplier to keep identical shutter exposure.
+    const s60 = computeNavigationMotionBlurStrength({
+      enabledScale: 1.0,
+      dtSec: 0.015,
+      clipDelta: 0.04,
+    });
+    const s120 = computeNavigationMotionBlurStrength({
+      enabledScale: 1.0,
+      dtSec: 0.0075,
+      clipDelta: 0.04,
+    });
+    assert.ok(s60 > 0.9 && s60 <= 1.05);
+    assert.ok(Math.abs(s120 - s60 * 1.6) < 1e-6);
+  });
+
+  it('reprojectClipVelocityUv produces zero velocity for identity and clamps fast pans to maxBlurUv', () => {
+    const identity = [
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      0, 0, 0, 1,
+    ];
+    const zeroVel = reprojectClipVelocityUv(0.5, 0.5, 0.5, identity, 1.0);
+    assert.equal(zeroVel.x, 0);
+    assert.equal(zeroVel.y, 0);
+
+    // Horizontal pan shifting clip X by +0.04 (meaning +0.02 in UV space)
+    const panRight = [
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      0.04, 0, 0, 1,
+    ];
+    const panVel = reprojectClipVelocityUv(0.5, 0.5, 0.5, panRight, 1.0, 0.026);
+    assert.ok(Math.abs(panVel.x - 0.02) < 1e-9);
+    assert.equal(panVel.y, 0);
+
+    // Extreme camera whip clamps cleanly to maxBlurUv (0.026)
+    const fastWhip = [
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      0.5, -0.5, 0, 1,
+    ];
+    const clampedVel = reprojectClipVelocityUv(0.5, 0.5, 0.5, fastWhip, 1.0, 0.026);
+    assert.ok(Math.abs(Math.hypot(clampedVel.x, clampedVel.y) - 0.026) < 1e-9);
+  });
 });
+

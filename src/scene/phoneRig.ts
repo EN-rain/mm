@@ -11,6 +11,7 @@ import {
 import type { MeshNormalEntry } from '../types/scene';
 
 export interface PhoneRigController {
+  group: THREE.Group;
   setOpen: (isOpen: boolean) => void;
   isOpen: () => boolean;
   getProgress: () => number;
@@ -811,6 +812,7 @@ export function createPhoneRig(opts: PhoneRigOptions): PhoneRigController {
   let lastPhoneClockSec = -1;
 
   return {
+    group: phoneRigGroup,
     setOpen(isOpen: boolean) {
       phoneTarget = isOpen ? 1.0 : 0.0;
       if (!isOpen && phoneHoverIdx !== -1) {

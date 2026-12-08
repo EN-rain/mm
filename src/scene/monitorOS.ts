@@ -198,11 +198,12 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
     new THREE.Vector3(),
   ];
 
-  // Soft neutral monitor glow on desk & keyboard (starts at 0 while PC is powered off on 1st visit)
+  // Soft neutral monitor glow on desk & keyboard (starts at intensity 0 while PC is powered off on 1st visit;
+  // kept visible=true at all times so NUM_POINT_LIGHTS stays constant and powering on never recompiles room shaders)
   const FULL_MONITOR_LIGHT = 0.045 * Math.PI;
   const monitorLight = new THREE.PointLight(linearHex(0xfff1e2), 0, 1.2, 1.0);
   monitorLight.position.copy(scrCenter).addScaledVector(scrNormal, 0.12);
-  monitorLight.visible = false;
+  monitorLight.visible = true;
   monitorLight.updateMatrix();
   monitorLight.matrixAutoUpdate = false;
   roomRoot.add(monitorLight);
@@ -738,13 +739,16 @@ export function createMonitorOS(opts: MonitorOSOptions): MonitorOSController {
       targetCtx.fillText(tick.label, gridOriginX + tick.weekIndex * 8, tickY);
     }
 
-    // Day-of-week labels (Mon / Wed / Fri) + 53 weeks x 7 days (Jan to Dec) heatmap grid (6x6 cells, 2px gap)
+    // All 7 day-of-week labels (Sun .. Sat) + 53 weeks x 7 days (Jan to Dec) heatmap grid (6x6 cells, 2px gap)
     const gridTop = wy + 55;
     targetCtx.fillStyle = '#a1a1aa';
-    targetCtx.font = `500 8.5px ${DESKTOP_FONT_STACK}`;
-    targetCtx.fillText('Mon', padX, gridTop + 8);
-    targetCtx.fillText('Wed', padX, gridTop + 24);
-    targetCtx.fillText('Fri', padX, gridTop + 40);
+    targetCtx.font = `500 6.5px ${DESKTOP_FONT_STACK}`;
+    targetCtx.textBaseline = 'middle';
+    const weekDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+    for (let d = 0; d < weekDays.length; d++) {
+      targetCtx.fillText(weekDays[d], padX, gridTop + d * 8 + 3);
+    }
+    targetCtx.textBaseline = 'top';
 
     for (let w = 0; w < ghSnap.weeks.length; w++) {
       const col = ghSnap.weeks[w];

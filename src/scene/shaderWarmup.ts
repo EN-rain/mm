@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { MeshNormalEntry } from '../types/scene';
 import type { PlanarMirrorsController } from './planarMirrors';
 import type { PostProcessPipeline } from './postProcess';
+import type { StaticNormalBatch } from './staticNormalBatch';
 
 export type ShaderWarmupStageId =
   | 'lit-shaders'
@@ -180,7 +181,6 @@ export async function warmUpObjectShadersAndTextures(
     isSoftwareGl = false,
     isDisposed,
     shouldPause,
-    forceVisible = false,
     enableLayer,
     textureBatchSize = 6,
   } = opts;
@@ -216,22 +216,17 @@ export async function warmUpObjectShadersAndTextures(
   await waitWhilePaused(shouldPause, isDisposed);
   if (isDisposed?.()) return;
 
-  const wasVisible = root.visible;
-  const hadLayer = enableLayer !== undefined ? camera.layers.isEnabled(enableLayer) : true;
-  if (forceVisible) root.visible = true;
-  if (enableLayer !== undefined) camera.layers.enable(enableLayer);
+  // Use a cloned camera with the requested layer enabled so async compilation never mutates
+  // the live rendering camera's layers or forces hidden rigs visible during rendered frames.
+  const compileCam = camera.clone();
+  if (enableLayer !== undefined) {
+    compileCam.layers.enable(enableLayer);
+  }
 
   try {
-    await compileObjectAsync(renderer, root, camera, scene);
+    await compileObjectAsync(renderer, root, compileCam, scene);
   } catch {
     // Never abort prop reveal if optional pre-compile fails on a constrained driver
-  } finally {
-    if (forceVisible && root.visible) {
-      root.visible = wasVisible;
-    }
-    if (enableLayer !== undefined && !hadLayer) {
-      camera.layers.disable(enableLayer);
-    }
   }
 }
 
@@ -306,29 +301,25 @@ export async function warmUpObjectProgressive(
   });
 
   const reps = Array.from(repsBySignature.values());
-  const prevLayersMask = camera.layers.mask;
+  const compileCam = camera.clone();
   if (enableLayers && enableLayers.length > 0) {
     for (let i = 0; i < enableLayers.length; i++) {
-      camera.layers.enable(enableLayers[i]);
+      compileCam.layers.enable(enableLayers[i]);
     }
   }
 
-  try {
-    for (let i = 0; i < reps.length; i++) {
-      if (isDisposed?.()) return;
-      await waitWhilePaused(shouldPause, isDisposed);
-      if (isDisposed?.()) return;
-      try {
-        await compileObjectAsync(renderer, reps[i], camera, scene);
-      } catch {
-        // Non-fatal fallback
-      }
-      if (yieldEveryPrograms > 0 && (i + 1) % yieldEveryPrograms === 0 && i + 1 < reps.length) {
-        await waitAnimationFrame();
-      }
+  for (let i = 0; i < reps.length; i++) {
+    if (isDisposed?.()) return;
+    await waitWhilePaused(shouldPause, isDisposed);
+    if (isDisposed?.()) return;
+    try {
+      await compileObjectAsync(renderer, reps[i], compileCam, scene);
+    } catch {
+      // Non-fatal fallback
     }
-  } finally {
-    camera.layers.mask = prevLayersMask;
+    if (yieldEveryPrograms > 0 && (i + 1) % yieldEveryPrograms === 0 && i + 1 < reps.length) {
+      await waitAnimationFrame();
+    }
   }
 }
 
@@ -341,6 +332,7 @@ export interface SceneShaderWarmupOptions {
   meshEntries: MeshNormalEntry[];
   dustMotes: THREE.Points;
   normalPassHidden?: ReadonlyArray<THREE.Object3D | null | undefined>;
+  normalBatch?: StaticNormalBatch | null;
   isSoftwareGl: boolean;
   isDisposed: () => boolean;
   startPct?: number;
@@ -368,6 +360,7 @@ export async function runShaderWarmupSequence(
     meshEntries,
     dustMotes,
     normalPassHidden,
+    normalBatch,
     isSoftwareGl,
     isDisposed,
     startPct = 90,
@@ -439,6 +432,7 @@ export async function runShaderWarmupSequence(
       meshEntries,
       dustMotes,
       normalPassHidden,
+      normalBatch,
     );
   } catch {
     // Non-fatal; renderScene() will still execute cleanly

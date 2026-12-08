@@ -136,3 +136,122 @@ export function canReuseGeometryBuffers(input: GeometryBufferCacheInput): boolea
   return true;
 }
 
+export type StationaryBackdropAction = 'bypass' | 'capture' | 'reuse';
+
+export interface StationaryBackdropPlanInput {
+  supportsBlit: boolean;
+  reuseGeometryPasses: boolean;
+  isDynamicGeometry: boolean;
+  staticBackdropValid: boolean;
+  hasAmbientOverlays: boolean;
+}
+
+/**
+ * Decides whether Pass 1 (`colorRT`) can reuse a hardware-blitted static backdrop
+ * on stationary frames where only lightweight non-depth-writing ambient overlays
+ * (floating dust motes, teacup steam) animate.
+ *
+ * - `'bypass'`: Camera or solid geometry is moving, or blit is unavailable -> normal Pass 1.
+ * - `'capture'`: First settled frame -> render static scene without ambient overlays, hardware
+ *   `blitFramebuffer` color into `staticColorRT`, then draw ambient overlays onto `colorRT`.
+ * - `'reuse'`: Subsequent settled frames -> hardware `blitFramebuffer` `staticColorRT -> colorRT`
+ *   (preserving `colorRT.depthTexture` untouched), then draw ONLY ambient overlays (2 draw calls).
+ */
+export function planStationaryBackdropPass(
+  input: StationaryBackdropPlanInput,
+): StationaryBackdropAction {
+  if (
+    !input.supportsBlit ||
+    !input.reuseGeometryPasses ||
+    input.isDynamicGeometry ||
+    !input.hasAmbientOverlays
+  ) {
+    return 'bypass';
+  }
+  return input.staticBackdropValid ? 'reuse' : 'capture';
+}
+
+/**
+ * Measures the maximum element-wise deviation of `uCurrToPrevClip` (`prevVP * invCurrVP`)
+ * from the 4x4 identity matrix. Returns `0` when the camera pose and projection are stationary.
+ */
+export function computeClipReprojectionDelta(
+  currToPrevClipElements: ArrayLike<number>,
+): number {
+  let maxDelta = 0;
+  for (let i = 0; i < 16; i++) {
+    const expected = i % 5 === 0 ? 1 : 0;
+    const d = Math.abs(currToPrevClipElements[i] - expected);
+    if (d > maxDelta) maxDelta = d;
+  }
+  return maxDelta;
+}
+
+export interface NavigationMotionBlurInput {
+  /** `1.0` during camera navigation flights, `~0.7` in explore mode, `0` when stationary/hovering. */
+  enabledScale: number;
+  /** Frame delta time in seconds (`dt`). */
+  dtSec: number;
+  /** Maximum deviation of `uCurrToPrevClip` from the 4x4 identity matrix. */
+  clipDelta: number;
+  /** Reference shutter exposure window in seconds (defaults to `0.015`, ~180-deg shutter at 60fps). */
+  targetShutterSec?: number;
+}
+
+/**
+ * Computes the frame-rate-normalized `uMotionBlurStrength` uniform for Pass 3.
+ * Returns `0` whenever navigation blur is disabled or the camera is stationary,
+ * allowing the fragment shader to take its zero-overhead single-tap fast path.
+ */
+export function computeNavigationMotionBlurStrength(
+  input: NavigationMotionBlurInput,
+): number {
+  if (input.enabledScale <= 0.001 || input.clipDelta <= 2.5e-4) {
+    return 0;
+  }
+  const safeDt = Math.max(0.004, Math.min(0.05, input.dtSec || 0.01667));
+  const shutterSec = input.targetShutterSec ?? 0.015;
+  const dtNorm = Math.min(1.6, shutterSec / safeDt);
+  // Smoothly ramp in above the stationary noise floor so eased flight starts/ends never pop
+  const ramp = smoothstep(2.5e-4, 2.5e-3, input.clipDelta);
+  return input.enabledScale * dtNorm * ramp;
+}
+
+/**
+ * Reference CPU implementation of the Pass 3 per-pixel depth-reprojected velocity vector
+ * (`(prevUv - uv) * strength`, clamped to `maxBlurUv`).
+ */
+export function reprojectClipVelocityUv(
+  u: number,
+  v: number,
+  rawDepth01: number,
+  currToPrevClipElements: ArrayLike<number>,
+  strength: number,
+  maxBlurUv = 0.026,
+): Vec2 {
+  if (strength <= 0.001) return { x: 0, y: 0 };
+  const clipX = u * 2 - 1;
+  const clipY = v * 2 - 1;
+  const clipZ = rawDepth01 * 2 - 1;
+  const m = currToPrevClipElements;
+
+  const prevX = m[0] * clipX + m[4] * clipY + m[8] * clipZ + m[12];
+  const prevY = m[1] * clipX + m[5] * clipY + m[9] * clipZ + m[13];
+  const prevW = m[3] * clipX + m[7] * clipY + m[11] * clipZ + m[15];
+  if (prevW <= 0.0001) return { x: 0, y: 0 };
+
+  const prevU = (prevX / prevW) * 0.5 + 0.5;
+  const prevV = (prevY / prevW) * 0.5 + 0.5;
+  let vx = (prevU - u) * strength;
+  let vy = (prevV - v) * strength;
+  const len = Math.hypot(vx, vy);
+  if (len > maxBlurUv && len > 0) {
+    const scale = maxBlurUv / len;
+    vx *= scale;
+    vy *= scale;
+  }
+  return { x: vx, y: vy };
+}
+
+
+

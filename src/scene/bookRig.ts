@@ -199,10 +199,18 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
       const img = new Image();
       img.decoding = 'async';
       img.onload = () => {
-        if (!bookDisposed) {
-          scheduleBookImageRedraw(() => {
-            if (!bookDisposed) onLoad(img);
-          });
+        if (bookDisposed) return;
+        const commit = () => {
+          if (!bookDisposed) {
+            scheduleBookImageRedraw(() => {
+              if (!bookDisposed) onLoad(img);
+            });
+          }
+        };
+        if (typeof img.decode === 'function') {
+          img.decode().then(commit, commit);
+        } else {
+          commit();
         }
       };
       img.src = src;
@@ -229,7 +237,7 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
   function stepIdleWarm() {
     idleWarmRafId = 0;
     if (bookDisposed) return;
-    if (stage === 0 && shouldPauseWarmup?.()) {
+    if (shouldPauseWarmup?.()) {
       idlePrefetchTimerId = window.setTimeout(scheduleNextIdleWarmStep, 220);
       return;
     }
@@ -257,7 +265,7 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
   const runIdleWarm = () => {
     idlePrefetchCallbackId = 0;
     if (bookDisposed) return;
-    if (stage === 0 && shouldPauseWarmup?.()) {
+    if (shouldPauseWarmup?.()) {
       idlePrefetchTimerId = window.setTimeout(scheduleIdleWarm, 220);
       return;
     }
@@ -288,12 +296,13 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
 
   const onFirstBookWarmInteraction = () => {
     removeIdleWarmListeners();
-    if (bookDisposed || idlePrefetchTimerId !== 0) return;
-    idlePrefetchTimerId = window.setTimeout(scheduleIdleWarm, 900);
+    if (bookDisposed || idlePrefetchTimerId !== 0 || idleWarmRafId !== 0) return;
+    idlePrefetchTimerId = window.setTimeout(scheduleIdleWarm, 180);
   };
 
-  // Wait for first user interaction before background-warming off-screen 768x1020 diary pages
-  // and downloading inner photos/certificates (opening the book still warms immediately on demand).
+  // Also arm after the intro reveal finishes (~2.2s) so Spread 1 is already built & uploaded to GPU
+  // before the user clicks About (preventing a 3-canvas synchronous stall on frame 1 of the camera fly).
+  idlePrefetchTimerId = window.setTimeout(scheduleIdleWarm, 2200);
   window.addEventListener('pointerdown', onFirstBookWarmInteraction, { passive: true, once: true });
   window.addEventListener('keydown', onFirstBookWarmInteraction, { passive: true, once: true });
   window.addEventListener('touchstart', onFirstBookWarmInteraction, { passive: true, once: true });
@@ -388,6 +397,9 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     draw(ctx);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
+    tex.generateMipmaps = false;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
     tex.anisotropy = Math.min(maxAniso, 8);
     disposableTextures.push(tex);
     onTextureReady?.(tex);
@@ -1800,6 +1812,18 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
   coverGeo.addGroup(0, idxCloth.length, 0);
   coverGeo.addGroup(idxCloth.length, idxCoverArt.length, 1);
   coverGeo.addGroup(idxCloth.length + idxCoverArt.length, idxEndpaper.length, 2);
+  // Preallocate conservative static bounding sphere and local bounding box covering closed + open states
+  // so 60fps open/close frames skip O(N) computeBoundingSphere() scans and raycasting works across both pages.
+  const bookStaticRadius = W * 1.35 + D * 0.65;
+  const bookStaticLocalBox = new THREE.Box3(
+    new THREE.Vector3(-(W + 0.04), -0.03, -(D * 0.5 + 0.03)),
+    new THREE.Vector3(W + 0.04, W + 0.06, D * 0.5 + 0.03),
+  );
+  coverGeo.boundingSphere = new THREE.Sphere(
+    new THREE.Vector3(0, W * 0.25, 0),
+    bookStaticRadius,
+  );
+  coverGeo.boundingBox = bookStaticLocalBox.clone();
   disposableGeometries.push(coverGeo);
 
   const coverMesh = new THREE.Mesh(coverGeo, [matCloth, matCover, matEndpaper]);
@@ -1823,7 +1847,6 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     }
     pos.needsUpdate = true;
     coverGeo.computeVertexNormals();
-    coverGeo.computeBoundingSphere();
   }
 
   // 2. Sculpted multi-layer gull-wing page blocks
@@ -1861,15 +1884,25 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
     zSign: number;
   }
 
+  const gridCols = NV + 1;
+  const gridSize = (NU + 1) * gridCols;
+  const scratchX = new Float32Array(gridSize);
+  const scratchY = new Float32Array(gridSize);
+
   function makePageHalfMesh(signX: number, topMat: THREE.MeshStandardMaterial) {
     const geo = new THREE.BufferGeometry();
     const meta: PageVertMeta[] = [];
     const uvArr: number[] = [];
-    const tEdge: Array<[PageVertMeta, [number, number]]> = [];
-    const tTop: Array<[PageVertMeta, [number, number]]> = [];
+    const indexArr: number[] = [];
+
+    function addQuadVert(vMeta: PageVertMeta, uv: [number, number]): number {
+      const idx = meta.length;
+      meta.push(vMeta);
+      uvArr.push(uv[0], uv[1]);
+      return idx;
+    }
 
     function pQ(
-      arr: Array<[PageVertMeta, [number, number]]>,
       a: PageVertMeta,
       b: PageVertMeta,
       c: PageVertMeta,
@@ -1879,23 +1912,11 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
       uc: [number, number],
       ud: [number, number],
     ) {
-      arr.push([a, ua], [b, ub], [c, uc], [a, ua], [c, uc], [d, ud]);
-    }
-
-    for (let iu = 0; iu < NU; iu++) {
-      const u0 = iu / NU;
-      const u1 = (iu + 1) / NU;
-      const topU0 = signX > 0 ? u0 : 1.0 - u0;
-      const topU1 = signX > 0 ? u1 : 1.0 - u1;
-      const a = { iu, iv: NV, zSign: -1 };
-      const b = { iu, iv: NV, zSign: +1 };
-      const c = { iu: iu + 1, iv: NV, zSign: +1 };
-      const d = { iu: iu + 1, iv: NV, zSign: -1 };
-      if (signX > 0) {
-        pQ(tTop, a, b, c, d, [topU0, 1], [topU0, 0], [topU1, 0], [topU1, 1]);
-      } else {
-        pQ(tTop, a, d, c, b, [topU0, 1], [topU1, 1], [topU1, 0], [topU0, 0]);
-      }
+      const ia = addQuadVert(a, ua);
+      const ib = addQuadVert(b, ub);
+      const ic = addQuadVert(c, uc);
+      const id = addQuadVert(d, ud);
+      indexArr.push(ia, ib, ic, ia, ic, id);
     }
 
     for (let iu = 0; iu < NU; iu++) {
@@ -1913,11 +1934,11 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
         const b11 = { iu: iu + 1, iv: iv + 1, zSign: -1 };
         const b01 = { iu, iv: iv + 1, zSign: -1 };
         if (signX > 0) {
-          pQ(tEdge, f00, f10, f11, f01, [u0, v0], [u1, v0], [u1, v1], [u0, v1]);
-          pQ(tEdge, b10, b00, b01, b11, [u1, v0], [u0, v0], [u0, v1], [u1, v1]);
+          pQ(f00, f10, f11, f01, [u0, v0], [u1, v0], [u1, v1], [u0, v1]);
+          pQ(b10, b00, b01, b11, [u1, v0], [u0, v0], [u0, v1], [u1, v1]);
         } else {
-          pQ(tEdge, f10, f00, f01, f11, [u1, v0], [u0, v0], [u0, v1], [u1, v1]);
-          pQ(tEdge, b00, b10, b11, b01, [u0, v0], [u1, v0], [u1, v1], [u0, v1]);
+          pQ(f10, f00, f01, f11, [u1, v0], [u0, v0], [u0, v1], [u1, v1]);
+          pQ(b00, b10, b11, b01, [u0, v0], [u1, v0], [u1, v1], [u0, v1]);
         }
       }
     }
@@ -1930,22 +1951,43 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
       const b1 = { iu: NU, iv: iv + 1, zSign: -1 };
       const f1 = { iu: NU, iv: iv + 1, zSign: +1 };
       if (signX > 0) {
-        pQ(tEdge, f0, b0, b1, f1, [0, v0], [1, v0], [1, v1], [0, v1]);
+        pQ(f0, b0, b1, f1, [0, v0], [1, v0], [1, v1], [0, v1]);
       } else {
-        pQ(tEdge, b0, f0, f1, b1, [0, v0], [1, v0], [1, v1], [0, v1]);
+        pQ(b0, f0, f1, b1, [0, v0], [1, v0], [1, v1], [0, v1]);
       }
     }
 
-    geo.addGroup(0, tEdge.length, 0);
-    geo.addGroup(tEdge.length, tTop.length, 1);
-    const all = tEdge.concat(tTop);
-    const posArr = new Float32Array(all.length * 3);
-    for (let k = 0; k < all.length; k++) {
-      meta.push(all[k][0]);
-      uvArr.push(all[k][1][0], all[k][1][1]);
+    const edgeIndexCount = indexArr.length;
+
+    for (let iu = 0; iu < NU; iu++) {
+      const u0 = iu / NU;
+      const u1 = (iu + 1) / NU;
+      const topU0 = signX > 0 ? u0 : 1.0 - u0;
+      const topU1 = signX > 0 ? u1 : 1.0 - u1;
+      const a = { iu, iv: NV, zSign: -1 };
+      const b = { iu, iv: NV, zSign: +1 };
+      const c = { iu: iu + 1, iv: NV, zSign: +1 };
+      const d = { iu: iu + 1, iv: NV, zSign: -1 };
+      if (signX > 0) {
+        pQ(a, b, c, d, [topU0, 1], [topU0, 0], [topU1, 0], [topU1, 1]);
+      } else {
+        pQ(a, d, c, b, [topU0, 1], [topU1, 1], [topU1, 0], [topU0, 0]);
+      }
     }
+
+    const topIndexCount = indexArr.length - edgeIndexCount;
+    geo.addGroup(0, edgeIndexCount, 0);
+    geo.addGroup(edgeIndexCount, topIndexCount, 1);
+
+    const posArr = new Float32Array(meta.length * 3);
     geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvArr, 2));
+    geo.setIndex(new THREE.BufferAttribute(new Uint16Array(indexArr), 1));
+    geo.boundingSphere = new THREE.Sphere(
+      new THREE.Vector3(0, W * 0.25, 0),
+      bookStaticRadius,
+    );
+    geo.boundingBox = bookStaticLocalBox.clone();
     disposableGeometries.push(geo);
 
     const mesh = new THREE.Mesh(geo, [matEdge, topMat]);
@@ -1974,36 +2016,45 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
       const spineFloorDelta = (ySpineFloor - BOARD_T) * openAmt;
       const yFlat = BOARD_T + hStack;
 
+      // Compute unique (iu, iv) grid coordinates once (175 points instead of 1,908 redundant vertices)
+      for (let iu = 0; iu <= NU; iu++) {
+        const u = lutU[iu];
+        const yWing = yFlat - dipScale * lutDipU[iu] + lutArchU[iu] * openAmt;
+        const yBotOff = spineFloorDelta * lutOneMinusU3[iu];
+        const rowBase = iu * gridCols;
+        if (signX > 0) {
+          const yBot = BOARD_T + yBotOff;
+          const dy = yWing - yBot;
+          for (let iv = 0; iv <= NV; iv++) {
+            const v = lutV[iv];
+            const hollow = hollowScale * lutSinVP[iv];
+            const fanPull = fanScale * v;
+            scratchX[rowBase + iv] = gx + (u * effWR - u * (hollow + fanPull));
+            scratchY[rowBase + iv] = yBot + dy * v;
+          }
+        } else {
+          const yTopRel = (yWing - BOARD_T) * openAmt + hStack * (1.0 - openAmt);
+          const dyRel = yTopRel - yBotOff;
+          for (let iv = 0; iv <= NV; iv++) {
+            const v = lutV[iv];
+            const hollow = hollowScale * lutSinVP[iv];
+            const fanPull = fanScale * v;
+            const dAlong = u * effWL - u * (hollow + fanPull);
+            const hOff = BOARD_T * 0.5 + (yBotOff + dyRel * v);
+            scratchX[rowBase + iv] = xRootL + dAlong * txL + hOff * nxL;
+            scratchY[rowBase + iv] = yRootL + dAlong * tyL + hOff * nyL;
+          }
+        }
+      }
+
       const pos = geo.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < meta.length; i++) {
         const mv = meta[i];
-        const iu = mv.iu;
-        const iv = mv.iv;
-        const u = lutU[iu];
-        const v = lutV[iv];
-        const hollow = hollowScale * lutSinVP[iv];
-        const fanPull = fanScale * v;
-        const z = mv.zSign * halfPageD;
-        const yWing = yFlat - dipScale * lutDipU[iu] + lutArchU[iu] * openAmt;
-
-        if (signX > 0) {
-          const yBot = BOARD_T + spineFloorDelta * lutOneMinusU3[iu];
-          const y = yBot + (yWing - yBot) * v;
-          const x = gx + (u * effWR - u * (hollow + fanPull));
-          pos.setXYZ(i, x, y, z);
-        } else {
-          const dAlong = u * effWL - u * (hollow + fanPull);
-          const yTopRel = (yWing - BOARD_T) * openAmt + hStack * (1.0 - openAmt);
-          const yBotRel = spineFloorDelta * lutOneMinusU3[iu];
-          const hOff = BOARD_T * 0.5 + (yBotRel + (yTopRel - yBotRel) * v);
-          const x = xRootL + dAlong * txL + hOff * nxL;
-          const y = yRootL + dAlong * tyL + hOff * nyL;
-          pos.setXYZ(i, x, y, z);
-        }
+        const gIdx = mv.iu * gridCols + mv.iv;
+        pos.setXYZ(i, scratchX[gIdx], scratchY[gIdx], mv.zSign * halfPageD);
       }
       pos.needsUpdate = true;
       geo.computeVertexNormals();
-      geo.computeBoundingSphere();
     }
 
     return { mesh, updateHalf };
@@ -2224,6 +2275,7 @@ export function createHardcoverBookRig(opts: BookRigOptions): BookRigController 
   // Initialize closed state immediately
   updateCoverMesh(0.0);
   rightHalf.updateHalf(0.0, INNER_H);
+  leftHalf.updateHalf(0.0, 0.0);
   leftHalf.mesh.visible = false;
   bookGroup.updateMatrixWorld(true);
   bookGroup.traverse((obj) => {

@@ -241,11 +241,11 @@ export function App() {
       delayId = window.setTimeout(() => {
         if (cancelled) return;
         if (typeof w.requestIdleCallback === 'function') {
-          idleId = w.requestIdleCallback(prefetch, { timeout: 900 });
+          idleId = w.requestIdleCallback(prefetch, { timeout: 1400 });
         } else {
           prefetch();
         }
-      }, 450);
+      }, 1550);
     };
 
     window.addEventListener('pointerdown', onFirstInteraction, { passive: true, once: true });

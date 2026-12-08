@@ -62,12 +62,17 @@ export function createPianoRig(opts: PianoRigOptions): PianoRigController {
       const pianoRoot = gltf.scene;
       pianoRoot.name = 'upright_piano_glb_root';
 
+      const pianoMatCache = new Map<string, THREE.MeshLambertMaterial>();
       pianoRoot.traverse((obj) => {
         const m = obj as THREE.Mesh;
         if (!m.isMesh) return;
         const srcMats = Array.isArray(m.material) ? m.material : [m.material];
         const nextMats = srcMats.map((raw) => {
           const std = raw as THREE.MeshStandardMaterial;
+          const cached = pianoMatCache.get(std.uuid);
+          if (cached) {
+            return cached;
+          }
           const matName = (std.name || '').toLowerCase();
           const map = std.map ?? null;
           if (map) {
@@ -86,6 +91,7 @@ export function createPianoRig(opts: PianoRigOptions): PianoRigController {
             emissiveIntensity: isKeys ? 0.14 : 0.18,
             side: THREE.DoubleSide,
           });
+          pianoMatCache.set(std.uuid, lambert);
           raw.dispose();
           disposables.push(lambert);
           return lambert;
@@ -94,7 +100,6 @@ export function createPianoRig(opts: PianoRigOptions): PianoRigController {
         m.material = Array.isArray(m.material) ? nextMats : nextMats[0];
         m.castShadow = false;
         m.receiveShadow = true;
-        disposables.push(m.geometry);
       });
 
       // Rotate PI around Y so piano back (raw -X) sits against +X wall and keys/stool face -X into bedroom
@@ -125,14 +130,21 @@ export function createPianoRig(opts: PianoRigOptions): PianoRigController {
         -1.56 - scaledCenterZ,
       );
       group.add(anchor);
-      anchor.updateMatrixWorld(true);
-      group.matrixAutoUpdate = false;
-      anchor.traverse((obj) => {
-        obj.matrixAutoUpdate = false;
+      group.updateMatrixWorld(true);
+
+      // upright_piano.glb uses KHR_mesh_quantization (normalized Int16Array positions), so keep its
+      // 4 original meshes intact without mutating quantized vertex buffers via applyMatrix4.
+      const trackedGeos = new Set<THREE.BufferGeometry>();
+      group.traverse((obj) => {
         const m = obj as THREE.Mesh;
-        if (m.isMesh && m.visible) {
+        if (m.isMesh) {
+          if (m.geometry && !trackedGeos.has(m.geometry)) {
+            trackedGeos.add(m.geometry);
+            disposables.push(m.geometry);
+          }
           registerSolidMesh(m);
         }
+        obj.matrixAutoUpdate = false;
       });
 
       onAssetLoaded?.();
