@@ -1,10 +1,6 @@
 import * as THREE from 'three';
 import type { MeshNormalEntry } from '../types/scene';
-import {
-  canReuseGeometryBuffers,
-  computeClipReprojectionDelta,
-  computeNavigationMotionBlurStrength,
-} from './postProcessMath';
+import { canReuseGeometryBuffers, INK_AA } from './postProcessMath';
 import type { StaticNormalBatch } from './staticNormalBatch';
 
 export interface PostProcessPipeline {
@@ -23,8 +19,6 @@ export interface PostProcessPipeline {
     normalPassHidden?: ReadonlyArray<THREE.Object3D | null | undefined>,
     isDynamicGeometry?: boolean,
     normalBatch?: StaticNormalBatch | null,
-    motionBlurScale?: number,
-    dtSec?: number,
   ) => void;
   warmUp: (
     renderer: THREE.WebGLRenderer,
@@ -451,7 +445,6 @@ export function createPostProcessPipeline(
       tAO: { value: aoRT_B.texture },
       tDepth: { value: depthTex },
       tNormal: { value: normalRT.texture },
-      uResolution: { value: new THREE.Vector2(rtWidth, rtHeight) },
       uTexelSize: { value: new THREE.Vector2(1 / Math.max(1, rtWidth), 1 / Math.max(1, rtHeight)) },
       uDepthParams: { value: depthParamsVec.clone() },
       uFar95: { value: far95 },
@@ -459,8 +452,6 @@ export function createPostProcessPipeline(
       uOutlineColorSrgb: { value: new THREE.Vector3(0x5a / 255, 0x34 / 255, 0x54 / 255) },
       uExposure: { value: 1.02 },
       uBloomStrength: { value: 0.34 },
-      uMotionBlurStrength: { value: 0.0 },
-      uCurrToPrevClip: { value: new THREE.Matrix4() },
     },
     vertexShader: /* glsl */ `
       uniform vec2 uTexelSize;
@@ -491,8 +482,6 @@ export function createPostProcessPipeline(
       uniform vec3 uOutlineColorSrgb;
       uniform float uExposure;
       uniform float uBloomStrength;
-      uniform float uMotionBlurStrength;
-      uniform mat4 uCurrToPrevClip;
       varying vec2 vUv;
       varying vec2 vUv00;
       varying vec2 vUv11;
@@ -511,52 +500,12 @@ export function createPostProcessPipeline(
 
         // Bypass post-process shader completely on raw UI screens (phone & desktop monitor)
         if (rawSample.a < 0.5) {
-          gl_FragColor = vec4(clamp(linearToSRGB(rawSample.rgb), 0.0, 1.0), 1.0);
+          gl_FragColor = vec4(clamp(linearToSRGB(rawSample.rgb), 0.0, 1.0), 0.0);
           return;
         }
 
         float rawZ = texture2D(tDepth, vUv).x;
-        float motionOutlineFade = 1.0;
-
-        // Per-pixel 3D depth-reprojected camera velocity motion blur during navigation flights
-        if (uMotionBlurStrength > 0.001) {
-          vec4 clipPos = vec4(vUv * 2.0 - 1.0, rawZ * 2.0 - 1.0, 1.0);
-          vec4 prevClip = uCurrToPrevClip * clipPos;
-          if (prevClip.w > 0.0001) {
-            vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
-            vec2 vel = (prevUv - vUv) * uMotionBlurStrength;
-            float velLen = length(vel);
-            if (velLen > 0.026) {
-              vel *= 0.026 / velLen;
-              velLen = 0.026;
-            }
-            if (velLen > 0.0006) {
-              motionOutlineFade = 1.0 / (1.0 + velLen * 42.0);
-              vec3 acc = rawSample.rgb * 0.24;
-              float wSum = 0.24;
-              vec2 d1 = vel * 0.17;
-              vec2 d2 = vel * 0.34;
-              vec2 d3 = vel * 0.50;
-
-              vec4 sP1 = texture2D(tColor, clamp(vUv + d1, 0.001, 0.999));
-              if (sP1.a >= 0.5) { acc += sP1.rgb * 0.19; wSum += 0.19; }
-              vec4 sM1 = texture2D(tColor, clamp(vUv - d1, 0.001, 0.999));
-              if (sM1.a >= 0.5) { acc += sM1.rgb * 0.19; wSum += 0.19; }
-
-              vec4 sP2 = texture2D(tColor, clamp(vUv + d2, 0.001, 0.999));
-              if (sP2.a >= 0.5) { acc += sP2.rgb * 0.13; wSum += 0.13; }
-              vec4 sM2 = texture2D(tColor, clamp(vUv - d2, 0.001, 0.999));
-              if (sM2.a >= 0.5) { acc += sM2.rgb * 0.13; wSum += 0.13; }
-
-              vec4 sP3 = texture2D(tColor, clamp(vUv + d3, 0.001, 0.999));
-              if (sP3.a >= 0.5) { acc += sP3.rgb * 0.06; wSum += 0.06; }
-              vec4 sM3 = texture2D(tColor, clamp(vUv - d3, 0.001, 0.999));
-              if (sM3.a >= 0.5) { acc += sM3.rgb * 0.06; wSum += 0.06; }
-
-              rawSample.rgb = acc / wSum;
-            }
-          }
-        }
+        float inkCoverage = 0.0;
 
         vec3 col = linearToSRGB(rawSample.rgb);
 
@@ -611,32 +560,84 @@ export function createPostProcessPipeline(
 
             if (edgeMax > 0.001) {
               float distFade = 1.0 - smoothstep(6.5, 14.0, dC);
-              float edge = edgeMax * distFade * uOutlineStrength * motionOutlineFade;
+              float edge = edgeMax * distFade * uOutlineStrength;
               if (edge > 0.001) {
                 vec3 ink = mix(uOutlineColorSrgb, uOutlineColorSrgb * col * 1.4, 0.35);
                 col = mix(col, ink, edge);
+                inkCoverage = edge;
               }
             }
           }
         }
 
-        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 0.5 + 0.5 * inkCoverage);
       }
     `,
   });
 
   const postScene = createFullscreenScene(postMat);
 
+  // Draw ink into a texture first so the filter sees the actual drawn lines.
+  // Its alpha is auxiliary data, not opacity: 0 = raw UI, 0.5 = room, >0.5 = ink.
+  const inkRT = new THREE.WebGLRenderTarget(rtWidth, rtHeight, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: false,
+    stencilBuffer: false,
+  });
+  const inkAaMat = new THREE.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+      tInk: { value: inkRT.texture },
+      uTexelSize: { value: postMat.uniforms.uTexelSize.value },
+    },
+    vertexShader: FULLSCREEN_VERT,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tInk;
+      uniform vec2 uTexelSize;
+      varying vec2 vUv;
+      float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+      void main() {
+        vec4 m = texture2D(tInk, vUv);
+        gl_FragColor = vec4(m.rgb, 1.0);
+        if (m.a < ${INK_AA.rawUiAlphaLimit}) return; // Keep raw monitor and phone UI sharp.
+
+        vec4 nw = texture2D(tInk, vUv + vec2(-1.0,  1.0) * uTexelSize);
+        vec4 ne = texture2D(tInk, vUv + vec2( 1.0,  1.0) * uTexelSize);
+        vec4 sw = texture2D(tInk, vUv + vec2(-1.0, -1.0) * uTexelSize);
+        vec4 se = texture2D(tInk, vUv + vec2( 1.0, -1.0) * uTexelSize);
+        if (min(min(nw.a, ne.a), min(sw.a, se.a)) < ${INK_AA.rawUiAlphaLimit}) return;
+        float inkAlpha = max(m.a, max(max(nw.a, ne.a), max(sw.a, se.a)));
+        float inkWeight = smoothstep(${INK_AA.inkRampStart}, ${INK_AA.inkRampEnd}, inkAlpha);
+        if (inkWeight <= 0.0) return;
+
+        float a = luma(nw.rgb), b = luma(ne.rgb), c = luma(sw.rgb), d = luma(se.rgb);
+        float center = luma(m.rgb);
+        float lo = min(center, min(min(a, b), min(c, d)));
+        float hi = max(center, max(max(a, b), max(c, d)));
+        // Fade the filter in rather than switching abruptly as a thin edge moves.
+        float amount = inkWeight * smoothstep(${INK_AA.contrastRampStart}, ${INK_AA.contrastRampEnd}, hi - lo);
+        if (amount <= 0.0) return;
+
+        vec2 dir = vec2((c + d) - (a + b), (a + c) - (b + d));
+        float reduce = max((a + b + c + d) * 0.03125, 0.008);
+        float norm = min(abs(dir.x), abs(dir.y)) + reduce;
+        // A short, direction-aware blend softens stair-steps without widening the ink.
+        vec2 offset = clamp(dir / norm, vec2(-2.0), vec2(2.0)) * uTexelSize * 0.35;
+        vec4 p = texture2D(tInk, vUv + offset);
+        vec4 q = texture2D(tInk, vUv - offset);
+        if (min(p.a, q.a) < ${INK_AA.rawUiAlphaLimit}) return;
+        gl_FragColor = vec4(mix(m.rgb, 0.5 * (p.rgb + q.rgb), amount * ${INK_AA.maxMix}), 1.0);
+      }
+    `,
+  });
+  const inkAaScene = createFullscreenScene(inkAaMat);
+
   let curBloomW = bloomW;
   let curBloomH = bloomH;
   const hiddenPrevVis: boolean[] = [];
-
-  // Reprojection matrices for per-pixel camera velocity motion blur
-  let hasPrevViewProj = false;
-  const _prevViewProj = new THREE.Matrix4();
-  const _currViewProj = new THREE.Matrix4();
-  const _currInvViewProj = new THREE.Matrix4();
-  const _currToPrevClip = new THREE.Matrix4();
 
   // Lossless stationary-camera cache for Pass 2 (`normalRT`), Pass 2a/2b (`aoRT`), and Pass 2c-2e (`bloomRT`).
   // Reused only when camera matrixWorld/fov/aspect and all solid depth-writing geometry are unchanged.
@@ -655,8 +656,6 @@ export function createPostProcessPipeline(
     geometryBuffersValid = false;
     bloomBufferValid = false;
     cachedMeshEntriesCount = -1;
-    hasPrevViewProj = false;
-    postMat.uniforms.uMotionBlurStrength.value = 0;
   };
 
   return {
@@ -670,7 +669,7 @@ export function createPostProcessPipeline(
       const h = Math.max(1, height);
       colorRT.setSize(w, h);
       normalRT.setSize(w, h);
-      postMat.uniforms.uResolution.value.set(w, h);
+      inkRT.setSize(w, h);
       postMat.uniforms.uTexelSize.value.set(1 / w, 1 / h);
       aoMat.uniforms.uFullTexel.value.set(1 / w, 1 / h);
       bloomExtractMat.uniforms.uSrcTexel.value.set(1 / w, 1 / h);
@@ -696,30 +695,7 @@ export function createPostProcessPipeline(
       normalPassHidden?: ReadonlyArray<THREE.Object3D | null | undefined>,
       isDynamicGeometry = true,
       normalBatch?: StaticNormalBatch | null,
-      motionBlurScale = 0,
-      dtSec = 0.01667,
     ) {
-      // Update per-pixel depth-reprojection matrix (`prevVP * invCurrVP`) for navigation motion blur
-      _currViewProj.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-      if (hasPrevViewProj && motionBlurScale > 0.001) {
-        _currInvViewProj.copy(_currViewProj).invert();
-        _currToPrevClip.multiplyMatrices(_prevViewProj, _currInvViewProj);
-        const clipDelta = computeClipReprojectionDelta(_currToPrevClip.elements);
-        const blurStrength = computeNavigationMotionBlurStrength({
-          enabledScale: motionBlurScale,
-          dtSec,
-          clipDelta,
-        });
-        postMat.uniforms.uMotionBlurStrength.value = blurStrength;
-        if (blurStrength > 0.001) {
-          (postMat.uniforms.uCurrToPrevClip.value as THREE.Matrix4).copy(_currToPrevClip);
-        }
-      } else {
-        postMat.uniforms.uMotionBlurStrength.value = 0;
-      }
-      _prevViewProj.copy(_currViewProj);
-      hasPrevViewProj = true;
-
       // Check whether camera + solid scene are unchanged since the previous frame
       const reuseGeometryPasses = canReuseGeometryBuffers({
         buffersValid: geometryBuffersValid,
@@ -890,15 +866,10 @@ export function createPostProcessPipeline(
       const prevAutoClear = r.autoClear;
       r.autoClear = false;
       r.sortObjects = false;
-      const isFastCameraFlight =
-        postMat.uniforms.uMotionBlurStrength.value > 0.08 &&
-        geometryBuffersValid &&
-        bloomBufferValid;
-      const runAoThisFrame = !reuseGeometryPasses && (!isFastCameraFlight || (r.info.render.frame & 1) === 0);
+      const runAoThisFrame = !reuseGeometryPasses;
       const runBloomThisFrame =
         postMat.uniforms.uBloomStrength.value > 0.001 &&
-        (!reuseGeometryPasses || !bloomBufferValid) &&
-        (!isFastCameraFlight || (r.info.render.frame & 1) === 1);
+        (!reuseGeometryPasses || !bloomBufferValid);
       try {
         // Pass 2a / 2b: Half-res bilateral SSAO (extract -> depth-aware denoise)
         if (runAoThisFrame) {
@@ -935,9 +906,11 @@ export function createPostProcessPipeline(
           bloomBufferValid = true;
         }
 
-        // Pass 3: Full-res composite (color grading + denoised SSAO + bloom + crisp anime outlines) -> screen
-        r.setRenderTarget(null);
+        // Composite the room and ink, then filter the rendered lines before presenting.
+        r.setRenderTarget(inkRT);
         r.render(postScene, postCamera);
+        r.setRenderTarget(null);
+        r.render(inkAaScene, postCamera);
       } finally {
         r.autoClear = prevAutoClear;
         r.sortObjects = prevSortObjects;
@@ -984,6 +957,7 @@ export function createPostProcessPipeline(
       await compileScene(bloomBlurScene, postCamera);
       await yieldTick();
       await compileScene(postScene, postCamera);
+      await compileScene(inkAaScene, postCamera);
       await yieldTick();
 
       // 2. Pre-compile the view-space normal outline pass materials (normalMatFront / normalMatDouble)
@@ -1093,8 +1067,10 @@ export function createPostProcessPipeline(
           r.setRenderTarget(bloomRT_A);
           r.render(bloomBlurScene, postCamera);
 
-          r.setRenderTarget(null);
+          r.setRenderTarget(inkRT);
           r.render(postScene, postCamera);
+          r.setRenderTarget(null);
+          r.render(inkAaScene, postCamera);
         } finally {
           r.autoClear = prevAutoClear;
           r.setRenderTarget(prevTarget);
@@ -1117,6 +1093,8 @@ export function createPostProcessPipeline(
       bloomExtractMat.dispose();
       bloomBlurMat.dispose();
       postMat.dispose();
+      inkAaMat.dispose();
+      inkRT.dispose();
     },
   };
 }

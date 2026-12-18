@@ -3,13 +3,11 @@ import assert from 'node:assert/strict';
 import {
   applyFoldedAoRotRad,
   canReuseGeometryBuffers,
-  computeClipReprojectionDelta,
-  computeNavigationMotionBlurStrength,
+  computeInkAntiAliasMix,
   evaluateAoTapBranchless,
   isSkyPackedDepthHi,
   packAoDepthHi,
   planStationaryBackdropPass,
-  reprojectClipVelocityUv,
   selectDeferredPrefetchEntries,
   smoothstep,
 } from './postProcessMath';
@@ -165,79 +163,22 @@ describe('postProcessMath lossless shader & prefetch equivalences', () => {
     assert.equal(planStationaryBackdropPass({ ...base, supportsBlit: false, staticBackdropValid: true }), 'bypass');
     assert.equal(planStationaryBackdropPass({ ...base, hasAmbientOverlays: false, staticBackdropValid: true }), 'bypass');
   });
-
-  it('navigation motion blur strength stays 0 when stationary or disabled and normalizes shutter time across frame rates', () => {
-    const identity = [
-      1, 0, 0, 0,
-      0, 1, 0, 0,
-      0, 0, 1, 0,
-      0, 0, 0, 1,
-    ];
-    assert.equal(computeClipReprojectionDelta(identity), 0);
-    assert.equal(
-      computeNavigationMotionBlurStrength({
-        enabledScale: 1.0,
-        dtSec: 0.01667,
-        clipDelta: 0,
-      }),
-      0,
-    );
-    assert.equal(
-      computeNavigationMotionBlurStrength({
-        enabledScale: 0,
-        dtSec: 0.01667,
-        clipDelta: 0.05,
-      }),
-      0,
-    );
-
-    // At 60fps (16.67ms) vs 120fps (8.33ms), 120fps has half the per-frame displacement
-    // so computeNavigationMotionBlurStrength doubles the multiplier to keep identical shutter exposure.
-    const s60 = computeNavigationMotionBlurStrength({
-      enabledScale: 1.0,
-      dtSec: 0.015,
-      clipDelta: 0.04,
-    });
-    const s120 = computeNavigationMotionBlurStrength({
-      enabledScale: 1.0,
-      dtSec: 0.0075,
-      clipDelta: 0.04,
-    });
-    assert.ok(s60 > 0.9 && s60 <= 1.05);
-    assert.ok(Math.abs(s120 - s60 * 1.6) < 1e-6);
-  });
-
-  it('reprojectClipVelocityUv produces zero velocity for identity and clamps fast pans to maxBlurUv', () => {
-    const identity = [
-      1, 0, 0, 0,
-      0, 1, 0, 0,
-      0, 0, 1, 0,
-      0, 0, 0, 1,
-    ];
-    const zeroVel = reprojectClipVelocityUv(0.5, 0.5, 0.5, identity, 1.0);
-    assert.equal(zeroVel.x, 0);
-    assert.equal(zeroVel.y, 0);
-
-    // Horizontal pan shifting clip X by +0.04 (meaning +0.02 in UV space)
-    const panRight = [
-      1, 0, 0, 0,
-      0, 1, 0, 0,
-      0, 0, 1, 0,
-      0.04, 0, 0, 1,
-    ];
-    const panVel = reprojectClipVelocityUv(0.5, 0.5, 0.5, panRight, 1.0, 0.026);
-    assert.ok(Math.abs(panVel.x - 0.02) < 1e-9);
-    assert.equal(panVel.y, 0);
-
-    // Extreme camera whip clamps cleanly to maxBlurUv (0.026)
-    const fastWhip = [
-      1, 0, 0, 0,
-      0, 1, 0, 0,
-      0, 0, 1, 0,
-      0.5, -0.5, 0, 1,
-    ];
-    const clampedVel = reprojectClipVelocityUv(0.5, 0.5, 0.5, fastWhip, 1.0, 0.026);
-    assert.ok(Math.abs(Math.hypot(clampedVel.x, clampedVel.y) - 0.026) < 1e-9);
-  });
 });
 
+describe('ink anti-aliasing coverage', () => {
+  const scene = [0.5, 0.5, 0.5, 0.5] as const;
+
+  it('keeps UI and uninked room pixels unfiltered even at strong contrast', () => {
+    assert.equal(computeInkAntiAliasMix(0, [0.7, 0.7, 0.7, 0.7], 0.8), 0);
+    assert.equal(computeInkAntiAliasMix(0.8, [0.5, 0, 0.5, 0.5], 0.8), 0);
+    assert.equal(computeInkAntiAliasMix(0.5, scene, 0.8), 0);
+  });
+
+  it('ramps smoothly around a moving faint line and limits the mix for clear ink', () => {
+    const subtle = computeInkAntiAliasMix(0.52, scene, 0.055);
+    const more = computeInkAntiAliasMix(0.54, scene, 0.075);
+    assert.ok(subtle > 0 && more > subtle && more < 0.7);
+    assert.equal(computeInkAntiAliasMix(0.5, [0.5, 0.7, 0.5, 0.5], 0.8), 0.7);
+    assert.equal(computeInkAntiAliasMix(0.8, scene, 0.01), 0);
+  });
+});

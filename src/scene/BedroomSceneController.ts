@@ -3117,7 +3117,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
     }
   }
 
-  private renderScene(isDynamicGeometry = true, motionBlurScale = 0, dtSec = 0.01667) {
+  private renderScene(isDynamicGeometry = true) {
     const forceDynamicMirror = this.isExploreMode();
     // Update the scene's world matrices once at the top of the frame, then skip redundant
     // scene.updateMatrixWorld() traversals inside planarMirrors.render and postProcess.render.
@@ -3151,8 +3151,6 @@ export class BedroomSceneController implements BedroomSceneHandle {
         this.normalPassHidden,
         isDynamicGeometry,
         this.staticNormalBatch,
-        motionBlurScale,
-        dtSec,
       );
     } finally {
       this.scene.matrixWorldAutoUpdate = prevSceneMatrixAuto;
@@ -3278,12 +3276,7 @@ export class BedroomSceneController implements BedroomSceneHandle {
         wasPhoneActive ||
         this.isPhoneBlockingMonitor() ||
         isCameraNavigating;
-      const motionBlurScale = isCameraNavigating
-        ? 1.0
-        : this.isExploreMode()
-          ? 0.75
-          : 0.0;
-      this.renderScene(isDynamicGeometry, motionBlurScale, rawDt || dt);
+      this.renderScene(isDynamicGeometry);
       this.sceneDirty = false;
     } else if (!this.isOccluded && monPowerState !== 'off') {
       const isMirrorVisible =
