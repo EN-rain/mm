@@ -11,6 +11,7 @@ export default defineConfig({
       'src/scene/bookSwipe.test.ts',
       'src/scene/textureRemapClient.test.ts',
       'src/scene/staticNormalBatch.test.ts',
+      'src/scene/planarMirrors.test.ts',
       'src/scene/progressiveTextures.test.ts',
       'scripts/**/*.test.ts',
     ],

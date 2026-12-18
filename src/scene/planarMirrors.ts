@@ -72,16 +72,33 @@ const _mQ = new THREE.Vector4();
 const _mProjScreen = new THREE.Matrix4();
 const _mFrustum = new THREE.Frustum();
 const _mCorner = new THREE.Vector4();
+const _mCrop = new THREE.Matrix4();
+
+export function computeMirrorCrop(
+  width: number,
+  height: number,
+  minU = 0,
+  maxU = 1,
+  minV = 0,
+  maxV = 1,
+) {
+  // Guard band for bilinear filtering at the edge of the visible glass.
+  const pad = 2;
+  const x = Math.max(0, Math.floor(minU * width) - pad);
+  const y = Math.max(0, Math.floor(minV * height) - pad);
+  const right = Math.min(width, Math.ceil(maxU * width) + pad);
+  const top = Math.min(height, Math.ceil(maxV * height) + pad);
+  return { x, y, width: right - x, height: top - y };
+}
 
 function computeMirrorDimensions(rtWidth: number, rtHeight: number, maxDim: number) {
-  const w = Math.max(1, Math.floor(rtWidth));
-  const h = Math.max(1, Math.floor(rtHeight));
-  const longest = Math.max(w, h);
-  const scale = longest > maxDim ? maxDim / longest : 1;
-  return {
-    width: Math.max(1, Math.round(w * scale)),
-    height: Math.max(1, Math.round(h * scale)),
-  };
+  const scale = Math.min(1, maxDim / Math.max(rtWidth, rtHeight));
+  return { width: Math.max(1, Math.round(rtWidth * scale)), height: Math.max(1, Math.round(rtHeight * scale)) };
+}
+
+function allocationSize(needed: number, current: number, limit: number) {
+  if (current >= needed && current <= limit && current <= Math.max(64, needed * 2)) return current;
+  return Math.min(limit, Math.ceil(needed / 64) * 64);
 }
 
 function querySupportedSamples(
@@ -159,14 +176,16 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
   } = opts;
   const planarMirrors: PlanarMirrorEntry[] = [];
 
-  // Vanity mirror occupies a ~35x50px screen footprint; 384px stays >7x supersampled without MSAA resolve overhead
-  const maxDim = isSoftwareGl ? 256 : 384;
+  // The glass samples only its portion of the virtual camera, not the entire
+  // reflection target. Match scene pixel density before cropping to that portion.
+  // Limit ultra-wide / high-DPR buffers; software has a lower fill budget.
+  const maxDim = Math.min(renderer.capabilities.maxTextureSize, isSoftwareGl ? 1600 : 2560);
+  let virtualSize = computeMirrorDimensions(rtWidth, rtHeight, maxDim);
   const supportsHalfFloat = false;
   const mirrorSamples = querySupportedSamples(renderer, supportsHalfFloat, true);
-  const initialSize = computeMirrorDimensions(rtWidth, rtHeight, maxDim);
 
   function createPlanarMirror(cfg: PlanarMirrorConfig) {
-    const rt = new THREE.WebGLRenderTarget(initialSize.width, initialSize.height, {
+    const rt = new THREE.WebGLRenderTarget(16, 16, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
@@ -339,9 +358,8 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
 
   return {
     resize(newRtWidth: number, newRtHeight: number) {
-      const next = computeMirrorDimensions(newRtWidth, newRtHeight, maxDim);
+      virtualSize = computeMirrorDimensions(newRtWidth, newRtHeight, maxDim);
       for (let i = 0; i < planarMirrors.length; i++) {
-        planarMirrors[i].rt.setSize(next.width, next.height);
         planarMirrors[i].wasCulled = true;
       }
       mirrorCacheValid = false;
@@ -459,7 +477,7 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
           pm.texMatrix.multiply(vc.matrixWorldInverse);
           pm.texMatrix.multiply(pm.mesh.matrixWorld);
 
-          // Compute tight screen-space scissor bounds of the mirror quad so high-res MSAA only shades visible mirror pixels
+          // Project the glass into the uncropped reflected view to find its on-screen pixel bounds.
           let allInFront = true;
           let minU = Infinity;
           let maxU = -Infinity;
@@ -481,27 +499,36 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
             if (v > maxV) maxV = v;
           }
 
-          if (allInFront) {
-            if (maxU <= 0 || minU >= 1 || maxV <= 0 || minV >= 1) {
-              pm.wasCulled = true;
-              continue;
-            }
-            const rtW = pm.rt.width;
-            const rtH = pm.rt.height;
-            const pad = 16;
-            const sx = Math.max(0, Math.floor(Math.max(0, minU) * rtW) - pad);
-            const sy = Math.max(0, Math.floor(Math.max(0, minV) * rtH) - pad);
-            const ex = Math.min(rtW, Math.ceil(Math.min(1, maxU) * rtW) + pad);
-            const ey = Math.min(rtH, Math.ceil(Math.min(1, maxV) * rtH) + pad);
-            if (ex <= sx || ey <= sy) {
-              pm.wasCulled = true;
-              continue;
-            }
-            pm.rt.scissor.set(sx, sy, ex - sx, ey - sy);
-            pm.rt.scissorTest = true;
-          } else {
-            pm.rt.scissorTest = false;
+          if (allInFront && (maxU <= 0 || minU >= 1 || maxV <= 0 || minV >= 1)) {
+            pm.wasCulled = true;
+            continue;
           }
+
+          const { width: fullW, height: fullH } = virtualSize;
+          const crop = allInFront
+            ? computeMirrorCrop(fullW, fullH, minU, maxU, minV, maxV)
+            : computeMirrorCrop(fullW, fullH);
+          const rtW = allocationSize(crop.width, pm.rt.width, fullW);
+          const rtH = allocationSize(crop.height, pm.rt.height, fullH);
+          pm.rt.setSize(rtW, rtH);
+          // Map the crop into the allocated target. Its unused bucket space
+          // stays outside the scissor and is never sampled. Crop in clip space
+          // before applying the oblique near plane so that plane uses this frustum.
+          _mCrop.set(
+            fullW / rtW, 0, 0, (fullW - 2 * crop.x) / rtW - 1,
+            0, fullH / rtH, 0, (fullH - 2 * crop.y) / rtH - 1,
+            0, 0, 1, 0,
+            0, 0, 0, 1,
+          );
+          vc.projectionMatrix.premultiply(_mCrop);
+          pm.texMatrix.set(
+            0.5, 0, 0, 0.5,
+            0, 0.5, 0, 0.5,
+            0, 0, 0.5, 0.5,
+            0, 0, 0, 1,
+          ).multiply(vc.projectionMatrix).multiply(vc.matrixWorldInverse).multiply(pm.mesh.matrixWorld);
+          pm.rt.scissor.set(0, 0, crop.width, crop.height);
+          pm.rt.scissorTest = true;
 
           pm.wasCulled = false;
 
@@ -532,6 +559,7 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
           proj.elements[6] = _mClipVec.y;
           proj.elements[10] = _mClipVec.z + 1.0 - 0.003;
           proj.elements[14] = _mClipVec.w;
+          vc.projectionMatrixInverse.copy(proj).invert();
 
           pm.mesh.visible = false;
           if (pm.hostMesh) pm.hostMesh.visible = false;
@@ -638,6 +666,7 @@ export function createPlanarMirrors(opts: PlanarMirrorsOptions): PlanarMirrorsCo
           proj.elements[6] = _mClipVec.y;
           proj.elements[10] = _mClipVec.z + 1.0 - 0.003;
           proj.elements[14] = _mClipVec.w;
+          vc.projectionMatrixInverse.copy(proj).invert();
 
           pm.texMatrix.set(
             0.5, 0.0, 0.0, 0.5,
